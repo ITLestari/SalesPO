@@ -1,0 +1,76 @@
+# --- Environment & kredensial: JANGAN PERNAH di-commit ---
+.env
+.env.*
+!.env.example
+/auth.json
+*.key
+*.pem
+*.p12
+
+# --- Dependencies ---
+/vendor
+/node_modules
+
+# --- Build output, file publik hasil generate ---
+/bootstrap/ssr
+/public/build
+/public/fonts-manifest.dev.json
+/public/hot
+/public/storage
+/public/sw.js
+/public/sw.mjs
+/public/*.map
+/public/workbox-*.js
+/storage/*.key
+/storage/pail
+
+# --- Wayfinder (di-generate otomatis) ---
+/resources/js/actions
+/resources/js/routes
+/resources/js/wayfinder
+
+# --- Database lokal (SQLite dev) ---
+/database/*.sqlite
+/database/*.sqlite-journal
+/database/seeders
+
+# --- Cache & hasil test ---
+/.phpunit.cache
+.phpunit.result.cache
+/coverage
+npm-debug.log
+yarn-error.log
+
+# --- IDE / OS / tool lokal ---
+.DS_Store
+Thumbs.db
+.phpactor.json
+Homestead.json
+Homestead.yaml
+/.fleet
+/.idea
+/.nova
+/.vscode
+/.zed
+/.agents
+/.amp
+/.codex
+/.cursor
+/.factory
+/.grok
+/.junie
+/.kiro
+/.pi
+/.mcp.json
+/boost.json
+/opencode.json
+/opencode.jsonc
+
+# --- Claude Code: hanya setting lokal pribadi yang diabaikan (CLAUDE.md ikut di-commit) ---
+.claude/settings.local.json
+
+
+/research_notes/
+/reports/
+/Doc/
+/docs/

@@ -1,0 +1,72 @@
+<script setup lang="ts">
+import { Form, Head } from '@inertiajs/vue3';
+import InputError from '@/components/InputError.vue';
+import TextLink from '@/components/TextLink.vue';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Spinner } from '@/components/ui/spinner';
+import { login } from '@/routes';
+import { email } from '@/routes/password';
+
+defineOptions({
+    layout: {
+        title: 'Lupa kata sandi',
+        description:
+            'Masukkan email akun Anda untuk menerima tautan atur ulang kata sandi.',
+    },
+});
+
+defineProps<{
+    status?: string;
+}>();
+</script>
+
+<template>
+    <Head title="Lupa kata sandi" />
+
+    <div
+        v-if="status"
+        class="mb-4 text-center text-sm font-medium text-green-700 dark:text-green-400"
+        role="status"
+    >
+        {{ status }}
+    </div>
+
+    <div class="space-y-6">
+        <Form v-bind="email.form()" v-slot="{ errors, processing }">
+            <div class="grid gap-2">
+                <Label for="email">Email</Label>
+                <Input
+                    id="email"
+                    type="email"
+                    name="email"
+                    autocomplete="email"
+                    v-focus
+                    placeholder="nama@perusahaan.co.id"
+                />
+                <InputError :message="errors.email" />
+            </div>
+
+            <div class="my-6 flex items-center justify-start">
+                <Button
+                    class="w-full"
+                    :disabled="processing"
+                    data-test="email-password-reset-link-button"
+                >
+                    <Spinner v-if="processing" />
+                    Kirim tautan atur ulang
+                </Button>
+            </div>
+        </Form>
+
+        <p class="text-center text-sm text-muted-foreground">
+            Akun tanpa email? Minta admin mengatur ulang kata sandi Anda.
+        </p>
+
+        <div class="space-x-1 text-center text-sm text-muted-foreground">
+            <span>Kembali ke</span>
+            <TextLink :href="login()">halaman masuk</TextLink>
+        </div>
+    </div>
+</template>
