@@ -23,9 +23,4 @@ class UserPolicy
     {
         return $user->isAdmin();
     }
-
-    public function resetTwoFactor(User $user, User $target): bool
-    {
-        return $user->isAdmin() && ! $user->is($target);
-    }
 }

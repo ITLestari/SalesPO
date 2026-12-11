@@ -7,9 +7,9 @@ import type { CatalogProduct, OrderPayload, ReferenceData } from '@/types';
  * Penyimpanan lokal perangkat (IndexedDB) untuk mode offline.
  *
  * Isi dibatasi seperlunya (minimisasi data, lihat ADR offline):
- * - drafts  : draf & antrean PO milik pengguna (dipisah per ULID pengguna).
- * - catalog : kartu produk aktif (data master, bukan data pribadi).
- * - meta    : kursor sinkron katalog & data referensi per pengguna (dihapus saat logout).
+ * - drafts   : draf & antrean PO milik pengguna (dipisah per ID pengguna).
+ * - products : kartu produk aktif (data master, bukan data pribadi), kunci = product.ID.
+ * - meta     : kursor sinkron katalog & data referensi per pengguna (dihapus saat logout).
  */
 
 export type DraftStatus =
@@ -19,18 +19,21 @@ export type DraftStatus =
     | 'invalid' // ditolak server (validasi/izin) — perlu diperbaiki pengguna
     | 'sent'; // tersimpan di server
 
+/** Hasil kirim: satu kiriman form menjadi satu PO per baris customer. */
 export type DraftResult = {
-    ulid: string;
+    ids: number[];
     number: string;
     url: string;
     replayed: boolean;
 };
 
+export type DraftPayload = OrderPayload & { client_key: string };
+
 export type Draft = {
     id: string;
     userId: string;
     status: DraftStatus;
-    payload: OrderPayload & { client_key: string };
+    payload: DraftPayload;
     product: CatalogProduct | null;
     salesmanCode: string | null;
     totalQty: number;
@@ -47,7 +50,7 @@ export type Draft = {
     editedAfterAttempt: boolean;
 };
 
-export type CatalogRecord = CatalogProduct;
+export type ProductRecord = CatalogProduct;
 
 export type MetaRecord = {
     key: string;
@@ -63,7 +66,7 @@ export type StoredReference = {
 
 class SalesPODatabase extends Dexie {
     drafts!: EntityTable<Draft, 'id'>;
-    catalog!: EntityTable<CatalogRecord, 'key'>;
+    products!: EntityTable<ProductRecord, 'id'>;
     meta!: EntityTable<MetaRecord, 'key'>;
 
     constructor() {
@@ -74,6 +77,20 @@ class SalesPODatabase extends Dexie {
             catalog: 'key, serial_no, label',
             meta: 'key',
         });
+
+        // Versi 2 (ADR-0007, struktur 6 tabel): katalog berkunci product.ID dan payload PO
+        // baru (product_id, qty per kadar). Draf & meta format lama tidak bisa dikirim lagi.
+        this.version(2)
+            .stores({
+                catalog: null,
+                products: 'id, label',
+                drafts: 'id, userId, [userId+status], updatedAt',
+                meta: 'key',
+            })
+            .upgrade(async (tx) => {
+                await tx.table('drafts').clear();
+                await tx.table('meta').clear();
+            });
     }
 }
 
@@ -143,7 +160,7 @@ export const metaKeys = {
 /* Pencarian katalog (indeks teks di memori, dibangun sekali per sesi) */
 /* ------------------------------------------------------------------ */
 
-type SearchEntry = { key: string; text: string; label: string };
+type SearchEntry = { id: number; text: string; label: string };
 
 let searchIndex: SearchEntry[] | null = null;
 
@@ -153,13 +170,13 @@ export function invalidateCatalogIndex(): void {
 
 async function loadSearchIndex(): Promise<SearchEntry[]> {
     if (searchIndex === null) {
-        const items = await db.catalog.toArray();
+        const items = await db.products.toArray();
         searchIndex = items
             .map((item) => ({
-                key: item.key,
+                id: item.id,
                 label: item.label,
                 text: normalizeSearch(
-                    `${item.search_text ?? ''} ${item.label} ${item.description ?? ''}`,
+                    `${item.label} ${item.id} ${item.serial_no ?? ''}`,
                 ),
             }))
             .sort((a, b) =>
@@ -171,24 +188,24 @@ async function loadSearchIndex(): Promise<SearchEntry[]> {
 }
 
 /**
- * Cari kartu produk di katalog lokal. Semua kata kunci harus cocok (AND),
- * hasil yang diawali kata kunci pertama ditampilkan lebih dulu.
+ * Cari kartu produk di katalog lokal (nama produk, ID, atau nomor seri).
+ * Semua kata kunci harus cocok (AND); hasil yang diawali kata kunci pertama tampil lebih dulu.
  */
 export async function searchCatalog(
     query: string,
     limit = 30,
-): Promise<CatalogRecord[]> {
+): Promise<ProductRecord[]> {
     const index = await loadSearchIndex();
     const terms = normalizeSearch(query).split(' ').filter(Boolean);
 
-    let keys: string[];
+    let ids: number[];
 
     if (terms.length === 0) {
-        keys = index.slice(0, limit).map((entry) => entry.key);
+        ids = index.slice(0, limit).map((entry) => entry.id);
     } else {
         const first = terms[0];
-        const starts: string[] = [];
-        const contains: string[] = [];
+        const starts: number[] = [];
+        const contains: number[] = [];
 
         for (const entry of index) {
             if (!terms.every((term) => entry.text.includes(term))) {
@@ -199,9 +216,9 @@ export async function searchCatalog(
                 entry.text.startsWith(first) ||
                 entry.text.includes(` ${first}`)
             ) {
-                starts.push(entry.key);
+                starts.push(entry.id);
             } else {
-                contains.push(entry.key);
+                contains.push(entry.id);
             }
 
             if (starts.length >= limit) {
@@ -209,20 +226,20 @@ export async function searchCatalog(
             }
         }
 
-        keys = [...starts, ...contains].slice(0, limit);
+        ids = [...starts, ...contains].slice(0, limit);
     }
 
-    const records = await db.catalog.bulkGet(keys);
+    const records = await db.products.bulkGet(ids);
 
     return records.filter(
-        (record): record is CatalogRecord => record !== undefined,
+        (record): record is ProductRecord => record !== undefined,
     );
 }
 
 export async function getCatalogItem(
-    key: string,
-): Promise<CatalogRecord | undefined> {
-    return db.catalog.get(key);
+    id: number,
+): Promise<ProductRecord | undefined> {
+    return db.products.get(id);
 }
 
 /* ------------------------------------------------------------------ */

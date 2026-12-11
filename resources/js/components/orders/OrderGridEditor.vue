@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { ChevronDown, Search } from '@lucide/vue';
 import { computed, ref } from 'vue';
-import NativeSelect from '@/components/NativeSelect.vue';
 import { Input } from '@/components/ui/input';
 import { formatNumber } from '@/lib/format';
 import {
     caratTotals,
     emptyLine,
-    hasContent,
+    hasQty,
     lineTotal,
     parseQty,
 } from '@/lib/orderForm';
 import type { GridRowDef, LineMap, RowErrors } from '@/lib/orderForm';
 import { cn } from '@/lib/utils';
-import type { Carat, OrderLine, Sepuh } from '@/types';
+import type { Carat, OrderLine } from '@/types';
 
 /**
- * Grid isian PO seperti formulir kertas:
- * CUSTOMER × kadar (6K, 8K, 8KP, 16K, 17K, 17KP) + WARNA SEPUH + KETERANGAN + TOTAL.
+ * Grid isian PO seperti formulir kertas: CUSTOMER × kadar (6K, 8K, 16K, 17K) + TOTAL.
+ * Kolom kadar mengikuti kolom qty tabel productorderitem.
  * Desktop: tabel (Enter/↑/↓ pindah baris). Ponsel: kartu per customer yang bisa dibuka-tutup.
  */
 const lines = defineModel<LineMap>('lines', { required: true });
@@ -25,8 +24,6 @@ const lines = defineModel<LineMap>('lines', { required: true });
 const props = defineProps<{
     rows: GridRowDef[];
     carats: Carat[];
-    availableCaratIds: number[];
-    sepuh: Sepuh[];
     maxQty: number;
     errors?: Record<string, RowErrors>;
     disabled?: boolean;
@@ -35,12 +32,6 @@ const props = defineProps<{
 const filter = ref('');
 const expanded = ref<Set<number>>(new Set());
 const collapsed = ref<Set<number>>(new Set());
-
-const sepuhOptions = computed(() =>
-    props.sepuh.map((item) => ({ value: item.id, label: item.label })),
-);
-
-const available = computed(() => new Set(props.availableCaratIds));
 
 const visibleRows = computed(() => {
     const term = filter.value.trim().toLowerCase();
@@ -53,7 +44,7 @@ const visibleRows = computed(() => {
         (row) =>
             row.code.toLowerCase().includes(term) ||
             row.name.toLowerCase().includes(term) ||
-            hasContent(lines.value[String(row.customerId)]),
+            hasQty(lines.value[String(row.customerId)]),
     );
 });
 
@@ -63,39 +54,24 @@ function lineOf(customerId: number): OrderLine {
     return lines.value[String(customerId)] ?? emptyLine(customerId);
 }
 
-function update(customerId: number, patch: Partial<OrderLine>): void {
+function setQty(customerId: number, caratId: number, raw: string): void {
     const current = lineOf(customerId);
     lines.value = {
         ...lines.value,
-        [String(customerId)]: { ...current, ...patch },
+        [String(customerId)]: {
+            ...current,
+            qty: {
+                ...current.qty,
+                [String(caratId)]: parseQty(raw, props.maxQty),
+            },
+        },
     };
-}
-
-function setQty(customerId: number, caratId: number, raw: string): void {
-    const current = lineOf(customerId);
-    const qty = {
-        ...current.qty,
-        [String(caratId)]: parseQty(raw, props.maxQty),
-    };
-    update(customerId, { qty });
 }
 
 function qtyValue(customerId: number, caratId: number): string {
     const value = lines.value[String(customerId)]?.qty[String(caratId)];
 
     return value === null || value === undefined ? '' : String(value);
-}
-
-function setSepuh(
-    customerId: number,
-    value: string | number | null | undefined,
-): void {
-    update(customerId, {
-        sepuh_id:
-            value === '' || value === null || value === undefined
-                ? null
-                : Number(value),
-    });
 }
 
 function rowError(customerId: number): RowErrors | undefined {
@@ -110,7 +86,7 @@ function isExpanded(row: GridRowDef): boolean {
 
     return (
         expanded.value.has(row.customerId) ||
-        hasContent(lines.value[String(row.customerId)]) ||
+        hasQty(lines.value[String(row.customerId)]) ||
         rowError(row.customerId) !== undefined ||
         props.rows.length <= 3
     );
@@ -182,7 +158,7 @@ function caratStyle(carat: Carat): Record<string, string> {
             class="hidden overflow-x-auto rounded-lg border md:block"
             data-grid="desktop"
         >
-            <table class="w-full min-w-[760px] border-collapse text-sm">
+            <table class="w-full min-w-[560px] border-collapse text-sm">
                 <caption class="sr-only">
                     Jumlah order per customer dan kadar
                 </caption>
@@ -190,7 +166,7 @@ function caratStyle(carat: Carat): Record<string, string> {
                     <tr>
                         <th
                             scope="col"
-                            class="sticky left-0 z-10 w-36 bg-muted px-3 py-2 text-left"
+                            class="sticky left-0 z-10 w-48 bg-muted px-3 py-2 text-left"
                         >
                             Customer
                         </th>
@@ -198,29 +174,12 @@ function caratStyle(carat: Carat): Record<string, string> {
                             v-for="carat in carats"
                             :key="carat.id"
                             scope="col"
-                            class="w-16 border-b-4 px-1 py-2 text-center"
+                            class="w-20 border-b-4 px-1 py-2 text-center"
                             :style="caratStyle(carat)"
-                            :title="
-                                available.has(carat.id)
-                                    ? undefined
-                                    : `Kadar ${carat.code} belum tersedia untuk produk ini`
-                            "
                         >
-                            <span
-                                :class="
-                                    !available.has(carat.id) &&
-                                    'text-muted-foreground line-through'
-                                "
-                                >{{ carat.code }}</span
-                            >
+                            {{ carat.code }}
                         </th>
-                        <th scope="col" class="w-40 px-2 py-2 text-left">
-                            Warna Sepuh
-                        </th>
-                        <th scope="col" class="px-2 py-2 text-left">
-                            Keterangan
-                        </th>
-                        <th scope="col" class="w-16 px-2 py-2 text-right">
+                        <th scope="col" class="w-20 px-2 py-2 text-right">
                             Total
                         </th>
                     </tr>
@@ -242,10 +201,12 @@ function caratStyle(carat: Carat): Record<string, string> {
                             scope="row"
                             class="sticky left-0 z-10 bg-background px-3 py-1.5 text-left font-medium"
                         >
-                            <span class="block">{{ row.code }}</span>
+                            <span class="block max-w-44 truncate">{{
+                                row.code
+                            }}</span>
                             <span
-                                v-if="!row.isStock"
-                                class="block max-w-32 truncate text-xs font-normal text-muted-foreground"
+                                v-if="row.isStock"
+                                class="block text-xs font-normal text-muted-foreground"
                                 >{{ row.name }}</span
                             >
                             <span
@@ -266,10 +227,7 @@ function caratStyle(carat: Carat): Record<string, string> {
                                 pattern="[0-9]*"
                                 autocomplete="off"
                                 :maxlength="String(maxQty).length"
-                                :disabled="disabled || !available.has(carat.id)"
-                                :placeholder="
-                                    available.has(carat.id) ? '' : '–'
-                                "
+                                :disabled="disabled"
                                 :aria-label="`Jumlah ${carat.code} untuk ${row.code}`"
                                 :aria-invalid="
                                     rowError(row.customerId)?.qty[
@@ -300,49 +258,6 @@ function caratStyle(carat: Carat): Record<string, string> {
                                 "
                             />
                         </td>
-                        <td class="px-2 py-1.5">
-                            <NativeSelect
-                                :model-value="
-                                    lineOf(row.customerId).sepuh_id ?? ''
-                                "
-                                :options="sepuhOptions"
-                                placeholder="—"
-                                :disabled="disabled"
-                                :aria-label="`Warna sepuh untuk ${row.code}`"
-                                :aria-invalid="
-                                    rowError(row.customerId)?.sepuh
-                                        ? 'true'
-                                        : undefined
-                                "
-                                @update:model-value="
-                                    setSepuh(row.customerId, $event)
-                                "
-                            />
-                            <p
-                                v-if="rowError(row.customerId)?.sepuh"
-                                class="mt-1 text-xs text-red-600 dark:text-red-400"
-                            >
-                                {{ rowError(row.customerId)?.sepuh }}
-                            </p>
-                        </td>
-                        <td class="px-2 py-1.5">
-                            <Input
-                                :model-value="lineOf(row.customerId).note"
-                                maxlength="150"
-                                :disabled="disabled"
-                                :aria-label="`Keterangan untuk ${row.code}`"
-                                :aria-invalid="
-                                    rowError(row.customerId)?.note
-                                        ? 'true'
-                                        : undefined
-                                "
-                                @update:model-value="
-                                    update(row.customerId, {
-                                        note: String($event),
-                                    })
-                                "
-                            />
-                        </td>
                         <td
                             class="px-2 py-1.5 text-right font-semibold tabular-nums"
                         >
@@ -367,7 +282,6 @@ function caratStyle(carat: Carat): Record<string, string> {
                         >
                             {{ totals.byCarat[String(carat.id)] || '' }}
                         </td>
-                        <td colspan="2"></td>
                         <td class="px-2 py-2 text-right tabular-nums">
                             {{ formatNumber(totals.total) }}
                         </td>
@@ -398,8 +312,11 @@ function caratStyle(carat: Carat): Record<string, string> {
                     @click="toggle(row)"
                 >
                     <span class="min-w-0 flex-1">
-                        <span class="block font-medium">{{ row.code }}</span>
+                        <span class="block truncate font-medium">{{
+                            row.code
+                        }}</span>
                         <span
+                            v-if="row.isStock"
                             class="block truncate text-xs text-muted-foreground"
                             >{{ row.name }}</span
                         >
@@ -432,7 +349,7 @@ function caratStyle(carat: Carat): Record<string, string> {
                     >
                         {{ rowError(row.customerId)?.row }}
                     </p>
-                    <div class="grid grid-cols-3 gap-2">
+                    <div class="grid grid-cols-2 gap-2 min-[400px]:grid-cols-4">
                         <label
                             v-for="carat in carats"
                             :key="carat.id"
@@ -446,13 +363,7 @@ function caratStyle(carat: Carat): Record<string, string> {
                                     :style="{ backgroundColor: carat.color }"
                                     aria-hidden="true"
                                 />
-                                <span
-                                    :class="
-                                        !available.has(carat.id) &&
-                                        'text-muted-foreground line-through'
-                                    "
-                                    >{{ carat.code }}</span
-                                >
+                                {{ carat.code }}
                             </span>
                             <input
                                 :value="qtyValue(row.customerId, carat.id)"
@@ -461,10 +372,8 @@ function caratStyle(carat: Carat): Record<string, string> {
                                 pattern="[0-9]*"
                                 autocomplete="off"
                                 :maxlength="String(maxQty).length"
-                                :disabled="disabled || !available.has(carat.id)"
-                                :placeholder="
-                                    available.has(carat.id) ? '0' : '–'
-                                "
+                                :disabled="disabled"
+                                placeholder="0"
                                 :aria-label="`Jumlah ${carat.code} untuk ${row.code}`"
                                 :aria-invalid="
                                     rowError(row.customerId)?.qty[
@@ -499,47 +408,6 @@ function caratStyle(carat: Carat): Record<string, string> {
                                     ]
                                 }}</span
                             >
-                        </label>
-                    </div>
-                    <div class="grid gap-2 sm:grid-cols-2">
-                        <label
-                            class="flex flex-col gap-1 text-xs font-semibold"
-                        >
-                            Warna sepuh
-                            <NativeSelect
-                                :model-value="
-                                    lineOf(row.customerId).sepuh_id ?? ''
-                                "
-                                :options="sepuhOptions"
-                                placeholder="— Tidak ada —"
-                                :disabled="disabled"
-                                class="font-normal"
-                                @update:model-value="
-                                    setSepuh(row.customerId, $event)
-                                "
-                            />
-                            <span
-                                v-if="rowError(row.customerId)?.sepuh"
-                                class="font-normal text-red-600 dark:text-red-400"
-                                >{{ rowError(row.customerId)?.sepuh }}</span
-                            >
-                        </label>
-                        <label
-                            class="flex flex-col gap-1 text-xs font-semibold"
-                        >
-                            Keterangan
-                            <Input
-                                :model-value="lineOf(row.customerId).note"
-                                maxlength="150"
-                                :disabled="disabled"
-                                class="font-normal"
-                                placeholder="Mis. FB, patas, ukuran khusus"
-                                @update:model-value="
-                                    update(row.customerId, {
-                                        note: String($event),
-                                    })
-                                "
-                            />
                         </label>
                     </div>
                 </div>

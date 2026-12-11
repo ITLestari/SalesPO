@@ -1,92 +1,96 @@
 <?php
 
+use App\Models\Permission;
+use App\Models\ProductOrder;
 use App\Models\User;
+use App\Support\AuditTrail;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Vite;
 use Inertia\Testing\AssertableInertia as Assert;
 
-/*
-|--------------------------------------------------------------------------
-| Wajib 2FA untuk MPC & Admin
-|--------------------------------------------------------------------------
-*/
-
-test('MPC & admin tanpa 2FA diarahkan ke halaman keamanan', function (string $role) {
-    $user = User::factory()->{$role}()->create();
-
-    $this->actingAs($user)
-        ->get(route('dashboard'))
-        ->assertRedirect(route('security.edit'));
-
-    $this->actingAs($user)
-        ->getJson(route('data.reference'))
-        ->assertForbidden();
-})->with(['mpc', 'admin']);
-
-test('halaman keamanan tetap dapat dibuka (setelah konfirmasi kata sandi) untuk mengaktifkan 2FA', function () {
-    $user = User::factory()->mpc()->create();
-
-    $this->actingAs($user)
-        ->get(route('security.edit'))
-        ->assertRedirect(route('password.confirm'));
-
-    $this->actingAs($user)->get(route('password.confirm'))->assertOk();
-
-    $this->actingAs($user)
-        ->withSession(['auth.password_confirmed_at' => time()])
-        ->get(route('security.edit'))
-        ->assertOk()
-        ->assertInertia(fn (Assert $page) => $page
-            ->component('settings/Security')
-            ->where('twoFactorEnabled', false));
-});
-
-test('MPC dengan 2FA aktif dapat memakai aplikasi', function () {
-    $this->actingAs(mpcUser())->get(route('dashboard'))->assertOk();
-});
-
-test('sales tidak wajib 2FA', function () {
-    $this->actingAs(User::factory()->sales(SALESMAN_DIAN)->create())
-        ->get(route('dashboard'))
-        ->assertOk();
-});
-
-test('2FA yang belum dikonfirmasi belum dianggap aktif', function () {
-    $user = User::factory()->mpc()->create([
-        'two_factor_secret' => encrypt('secret'),
-        'two_factor_confirmed_at' => null,
-    ]);
-
-    $this->actingAs($user)->get(route('dashboard'))->assertRedirect(route('security.edit'));
-});
+beforeEach(fn () => seedErp());
 
 /*
 |--------------------------------------------------------------------------
-| Akun nonaktif & hak akses admin
+| Hak akses dari permission.Type (ADR-0007)
 |--------------------------------------------------------------------------
 */
 
-test('sesi akun yang dinonaktifkan langsung diakhiri', function () {
-    $user = User::factory()->create();
+test('peran diturunkan dari permission.Type: S = Sales, M = MPC, A = Admin', function (int $id, ?string $role) {
+    expect(User::query()->findOrFail($id)->role()?->value)->toBe($role);
+})->with([
+    'admin' => [USER_ADMIN, 'admin'],
+    'mpc' => [USER_MPC, 'mpc'],
+    'sales' => [SALES_DIAN, 'sales'],
+    'lain' => [USER_NO_ACCESS, null],
+]);
+
+test('kode permission.Type dapat diatur lewat konfigurasi', function () {
+    config(['salespo.roles.sales' => 'X']);
+
+    expect(salesUser()->role())->toBeNull()
+        ->and(noAccessUser()->role()?->value)->toBe('sales');
+});
+
+test('sesi pengguna yang hak aksesnya dicabut langsung diakhiri', function () {
+    $user = salesUser();
     $this->actingAs($user)->get(route('dashboard'))->assertOk();
 
-    $user->forceFill(['is_active' => false])->save();
+    $user->forceFill(['Permission' => PERMISSION_NO_ACCESS])->save();
+    $user->unsetRelation('permissionRecord');
+
+    $this->get(route('dashboard'))
+        ->assertRedirect(route('login'))
+        ->assertInertiaFlash('toast.message', 'Akun Anda tidak memiliki akses ke SalesPO. Hubungi admin.');
+    $this->assertGuest();
+});
+
+test('permintaan JSON dari akun tanpa hak akses mendapat 401', function () {
+    $this->actingAs(noAccessUser())
+        ->getJson(route('data.reference'))
+        ->assertUnauthorized()
+        ->assertJsonPath('message', 'Akun Anda tidak memiliki akses ke SalesPO. Hubungi admin.');
+
+    $this->assertGuest();
+
+    $this->actingAs(noAccessUser())
+        ->postJson(route('orders.store'), orderPayload())
+        ->assertUnauthorized();
+
+    expect(ProductOrder::query()->count())->toBe(0);
+});
+
+test('baris permission yang dihapus mencabut akses', function () {
+    $user = salesUser();
+    $this->actingAs($user)->get(route('dashboard'))->assertOk();
+
+    Permission::query()->whereKey(PERMISSION_SALES)->delete();
+    $user->unsetRelation('permissionRecord');
 
     $this->get(route('dashboard'))->assertRedirect(route('login'));
     $this->assertGuest();
 });
 
 test('halaman admin hanya untuk admin', function () {
-    $this->actingAs(User::factory()->sales(SALESMAN_DIAN)->create())
-        ->get(route('admin.users.index'))
-        ->assertForbidden();
-
+    $this->actingAs(salesUser())->get(route('admin.users.index'))->assertForbidden();
     $this->actingAs(mpcUser())->get(route('admin.users.index'))->assertForbidden();
-    $this->actingAs(mpcUser())->get(route('admin.sync.index'))->assertForbidden();
 
     $this->actingAs(adminUser())
         ->get(route('admin.users.index'))
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page->component('admin/users/Index'));
+});
+
+test('halaman error 403 berbahasa Indonesia (di luar mode debug)', function () {
+    config(['app.debug' => false]);
+
+    $this->actingAs(salesUser())
+        ->get(route('recap.index'))
+        ->assertForbidden()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('ErrorPage')
+            ->where('status', 403)
+            ->where('message', 'Anda tidak memiliki akses ke halaman ini.'));
 });
 
 /*
@@ -194,4 +198,42 @@ test('respons dinamis tidak disimpan cache browser (ASVS V14.3.2)', function () 
     foreach ($responses as $response) {
         expect((string) $response->headers->get('Cache-Control'))->toContain('no-store')->toContain('private');
     }
+});
+
+/*
+|--------------------------------------------------------------------------
+| Audit log (berkas JSON harian, tanpa tabel — ADR-0007)
+|--------------------------------------------------------------------------
+*/
+
+test('audit log ditulis ke channel yang dikonfigurasi, tanpa kata sandi', function () {
+    // LOG_AUDIT_CHANNEL=null (phpunit.xml) dibaca env() sebagai null → channel "null",
+    // bukan nama channel kosong yang membuat Laravel jatuh ke logger darurat (laravel.log).
+    expect(config('logging.audit_channel'))->toBeNull()
+        ->and(config('logging.channels.audit.driver'))->toBe('daily');
+
+    Log::shouldReceive('channel')->once()->with('null')->andReturnSelf();
+    Log::shouldReceive('info')->once()->with('auth.password_changed', Mockery::on(
+        fn (array $context): bool => $context['user'] === 'DIAN'
+            && $context['subject_type'] === 'user'
+            && ! str_contains((string) json_encode($context), 'kuda-lari-pagi'),
+    ));
+
+    $this->actingAs(salesUser())
+        ->from(route('security.edit'))
+        ->put(route('user-password.update'), [
+            'current_password' => 'password',
+            'password' => 'kuda-lari-pagi',
+            'password_confirmation' => 'kuda-lari-pagi',
+        ])
+        ->assertSessionHasNoErrors();
+});
+
+test('nama channel audit yang kosong tetap mencatat ke channel audit', function () {
+    config(['logging.audit_channel' => ' ']);
+
+    Log::shouldReceive('channel')->once()->with('audit')->andReturnSelf();
+    Log::shouldReceive('info')->once()->with('user.updated', Mockery::type('array'));
+
+    AuditTrail::record('user.updated', adminUser());
 });

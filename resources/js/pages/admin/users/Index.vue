@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
-import { Search, ShieldCheck, ShieldOff, UserPlus, Users } from '@lucide/vue';
+import { Search, UserPlus, Users } from '@lucide/vue';
 import { reactive } from 'vue';
 import EmptyState from '@/components/EmptyState.vue';
 import NativeSelect from '@/components/NativeSelect.vue';
@@ -10,22 +10,17 @@ import Pagination from '@/components/Pagination.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { formatRelative } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { create, edit, index } from '@/routes/admin/users';
 import type { Option, Paginated } from '@/types';
 
+/** Akun tabel `user`; peran mengikuti permission.Type dari baris permission yang dipilih. */
 type UserRow = {
-    ulid: string;
-    name: string;
+    id: number;
     username: string;
-    email: string | null;
-    role: string;
+    permission: string;
+    role: string | null;
     role_label: string;
-    employee: string | null;
-    is_active: boolean;
-    two_factor: boolean;
-    last_login_at: string | null;
 };
 
 const props = defineProps<{
@@ -66,10 +61,10 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
 <template>
     <Head title="Pengguna" />
 
-    <div class="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 md:p-6">
+    <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 md:p-6">
         <PageHeader
             title="Pengguna"
-            description="Akun dibuat oleh admin (tidak ada registrasi publik). Peran MPC & Admin wajib 2FA."
+            description="Akun dibuat oleh admin (tidak ada registrasi publik). Peran ditentukan oleh baris permission (Type S = Sales, M = MPC, A = Admin)."
         >
             <template #actions>
                 <Button as-child>
@@ -97,7 +92,7 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     v-model="filters.q"
                     type="search"
                     class="pl-8"
-                    placeholder="Cari nama atau username…"
+                    placeholder="Cari username atau ID…"
                 />
             </div>
             <NativeSelect
@@ -116,14 +111,13 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
         />
 
         <div v-else class="overflow-x-auto rounded-xl border">
-            <table class="w-full min-w-[720px] text-sm">
+            <table class="w-full min-w-[600px] text-sm">
                 <thead class="bg-muted/60 text-left text-xs uppercase">
                     <tr>
-                        <th scope="col" class="px-4 py-2.5">Nama</th>
+                        <th scope="col" class="px-4 py-2.5">ID</th>
+                        <th scope="col" class="px-4 py-2.5">Username</th>
                         <th scope="col" class="px-4 py-2.5">Peran</th>
-                        <th scope="col" class="px-4 py-2.5">Salesman ERP</th>
-                        <th scope="col" class="px-4 py-2.5">2FA</th>
-                        <th scope="col" class="px-4 py-2.5">Login terakhir</th>
+                        <th scope="col" class="px-4 py-2.5">Permission</th>
                         <th scope="col" class="px-4 py-2.5">
                             <span class="sr-only">Aksi</span>
                         </th>
@@ -132,51 +126,22 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                 <tbody>
                     <tr
                         v-for="user in users.data"
-                        :key="user.ulid"
-                        :class="cn('border-t', !user.is_active && 'opacity-60')"
+                        :key="user.id"
+                        :class="
+                            cn('border-t', user.role === null && 'opacity-60')
+                        "
                     >
-                        <td class="px-4 py-2.5">
-                            <span class="block font-medium">{{
-                                user.name
-                            }}</span>
-                            <span class="block text-xs text-muted-foreground"
-                                >@{{ user.username }}
-                                <template v-if="!user.is_active">
-                                    · nonaktif</template
-                                ></span
-                            >
+                        <td class="px-4 py-2.5 tabular-nums">{{ user.id }}</td>
+                        <td class="px-4 py-2.5 font-medium">
+                            {{ user.username }}
                         </td>
                         <td class="px-4 py-2.5">{{ user.role_label }}</td>
-                        <td class="px-4 py-2.5">{{ user.employee ?? '-' }}</td>
-                        <td class="px-4 py-2.5">
-                            <span
-                                v-if="user.two_factor"
-                                class="inline-flex items-center gap-1 text-green-700 dark:text-green-400"
-                            >
-                                <ShieldCheck
-                                    class="size-4"
-                                    aria-hidden="true"
-                                />
-                                Aktif
-                            </span>
-                            <span
-                                v-else
-                                class="inline-flex items-center gap-1 text-muted-foreground"
-                            >
-                                <ShieldOff class="size-4" aria-hidden="true" />
-                                Belum
-                            </span>
-                        </td>
-                        <td class="px-4 py-2.5 whitespace-nowrap">
-                            {{
-                                user.last_login_at
-                                    ? formatRelative(user.last_login_at)
-                                    : '-'
-                            }}
+                        <td class="px-4 py-2.5 text-muted-foreground">
+                            {{ user.permission }}
                         </td>
                         <td class="px-4 py-2.5 text-right">
                             <Button variant="outline" size="sm" as-child>
-                                <Link :href="edit(user.ulid)">Ubah</Link>
+                                <Link :href="edit(user.id)">Ubah</Link>
                             </Button>
                         </td>
                     </tr>

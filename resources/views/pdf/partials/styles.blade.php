@@ -11,17 +11,10 @@
     .header-table td { vertical-align: top; padding: 0; }
     .brand { font-size: 13px; font-weight: bold; letter-spacing: 0.5px; }
     .doc-number { font-size: 13px; font-weight: bold; }
-    .status { display: inline-block; padding: 2px 8px; border-radius: 8px; font-size: 8.5px; font-weight: bold; color: #fff; }
-    .status-A { background: #2563eb; }
-    .status-P { background: #15803d; }
-    .status-C { background: #6b7280; }
     .product { text-align: center; margin: 6px 0 8px 0; }
     .product img { max-height: 120px; max-width: 420px; }
     .label { font-size: 14px; font-weight: bold; margin-top: 4px; }
     .label .size { color: #d40000; }
-    .badge { display: inline-block; padding: 2px 9px; border-radius: 9px; font-size: 9px; font-weight: bold; color: #fff; margin: 4px 2px 0 2px; }
-    .badge-dc { background: #f2543d; }
-    .badge-weight { background: #1f3b63; }
     .platform { margin-top: 5px; font-size: 10px; }
     table.grid { width: 100%; border-collapse: collapse; margin-top: 6px; }
     table.grid th, table.grid td { border: 1px solid #222; padding: 4px 3px; }

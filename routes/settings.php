@@ -1,21 +1,14 @@
 <?php
 
-use App\Http\Controllers\Settings\ProfileController;
 use App\Http\Controllers\Settings\SecurityController;
-use Illuminate\Auth\Middleware\RequirePassword;
 use Illuminate\Support\Facades\Route;
 
-// Halaman pengaturan tetap dapat diakses sebelum 2FA aktif (untuk mendaftarkan 2FA).
-// Hapus akun mandiri dimatikan: akun dinonaktifkan oleh Admin.
-Route::middleware(['auth', 'active'])->group(function () {
-    Route::redirect('settings', '/settings/profile');
+// Profil (nama/email) tidak ada: tabel user hanya punya ID, SW, Password, Permission (ADR-0007).
+// Hapus akun mandiri dimatikan: akses dicabut Admin lewat hak akses (permission).
+Route::middleware(['auth', 'auth.session', 'active'])->group(function () {
+    Route::redirect('settings', '/settings/security');
 
-    Route::get('settings/profile', [ProfileController::class, 'edit'])->name('profile.edit');
-    Route::patch('settings/profile', [ProfileController::class, 'update'])->name('profile.update');
-
-    Route::get('settings/security', [SecurityController::class, 'edit'])
-        ->middleware(RequirePassword::class)
-        ->name('security.edit');
+    Route::get('settings/security', [SecurityController::class, 'edit'])->name('security.edit');
 
     Route::put('settings/password', [SecurityController::class, 'update'])
         ->middleware('throttle:6,1')
@@ -23,10 +16,3 @@ Route::middleware(['auth', 'active'])->group(function () {
 
     Route::inertia('settings/appearance', 'settings/Appearance')->name('appearance.edit');
 });
-
-Route::get('.well-known/passkey-endpoints', function () {
-    return response()->json([
-        'enroll' => route('security.edit'),
-        'manage' => route('security.edit'),
-    ]);
-})->name('well-known.passkeys');

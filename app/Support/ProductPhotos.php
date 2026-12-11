@@ -4,16 +4,23 @@ namespace App\Support;
 
 use finfo;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Lokasi & URL foto produk (disk privat, disajikan lewat route ber-auth).
+ * Foto produk = berkas {product.ID}.jpg|jpeg|png|webp di disk privat (tabel product tidak punya
+ * kolom foto, ADR-0007). Disajikan lewat route ber-auth; URL diberi versi agar cache perangkat
+ * ikut diperbarui saat foto berubah.
  */
 final class ProductPhotos
 {
+    public const EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
+
+    private const INDEX_CACHE_KEY = 'salespo:product-photos';
+
     public static function isValidName(string $file): bool
     {
-        return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/', $file) === 1 && ! str_contains($file, '..');
+        return preg_match('/^[1-9][0-9]{0,9}\.(jpg|jpeg|png|webp)$/', $file) === 1;
     }
 
     public static function disk(): Filesystem
@@ -21,31 +28,102 @@ final class ProductPhotos
         return Storage::disk((string) config('salespo.photos.disk', 'local'));
     }
 
+    public static function directory(): string
+    {
+        return trim((string) config('salespo.photos.directory', 'product-photos'), '/');
+    }
+
     public static function path(string $file): string
     {
-        return trim((string) config('salespo.photos.directory', 'product-photos'), '/').'/'.$file;
+        return self::directory().'/'.$file;
     }
 
     /**
-     * URL relatif ber-versi agar cache perangkat (service worker) ikut diperbarui saat foto berubah.
+     * Peta product.ID → berkas foto + versi (waktu ubah berkas). Di-cache singkat.
+     *
+     * @return array<int, array{file: string, version: int}>
      */
-    public static function url(?string $file, int|string|null $version = null): ?string
+    public static function index(): array
     {
-        if ($file === null || $file === '' || ! self::isValidName($file)) {
+        /** @var array<int, array{file: string, version: int}> */
+        return Cache::remember(self::INDEX_CACHE_KEY, (int) config('salespo.catalog.version_ttl_seconds', 300), function (): array {
+            $disk = self::disk();
+            $index = [];
+
+            foreach ($disk->files(self::directory()) as $path) {
+                $file = basename($path);
+
+                if (! self::isValidName($file)) {
+                    continue;
+                }
+
+                $productId = (int) pathinfo($file, PATHINFO_FILENAME);
+                $version = (int) $disk->lastModified($path);
+
+                if (! isset($index[$productId]) || $index[$productId]['version'] < $version) {
+                    $index[$productId] = ['file' => $file, 'version' => $version];
+                }
+            }
+
+            ksort($index);
+
+            return $index;
+        });
+    }
+
+    public static function forget(): void
+    {
+        Cache::forget(self::INDEX_CACHE_KEY);
+    }
+
+    public static function fileFor(int $productId): ?string
+    {
+        return self::index()[$productId]['file'] ?? null;
+    }
+
+    /**
+     * URL relatif ber-versi, atau null bila produk belum punya foto.
+     */
+    public static function urlFor(int $productId): ?string
+    {
+        $photo = self::index()[$productId] ?? null;
+
+        if ($photo === null) {
             return null;
         }
 
-        $url = route('product-photos.show', ['photo' => $file], false);
+        return route('product-photos.show', ['photo' => $photo['file']], false)
+            .'?v='.substr(sha1($photo['file'].'|'.$photo['version']), 0, 10);
+    }
 
-        return $version !== null ? $url.'?v='.substr(sha1($file.'|'.$version), 0, 10) : $url;
+    /**
+     * Simpan foto produk; berkas lama dengan ekstensi lain untuk produk yang sama dihapus.
+     */
+    public static function store(int $productId, string $extension, string $contents): string
+    {
+        $disk = self::disk();
+        $file = $productId.'.'.$extension;
+
+        foreach (self::EXTENSIONS as $other) {
+            if ($other !== $extension) {
+                $disk->delete(self::path($productId.'.'.$other));
+            }
+        }
+
+        $disk->put(self::path($file), $contents);
+        self::forget();
+
+        return $file;
     }
 
     /**
      * Data URI untuk PDF (dompdf tanpa akses remote).
      */
-    public static function dataUri(?string $file): ?string
+    public static function dataUriFor(int $productId): ?string
     {
-        if ($file === null || ! self::isValidName($file)) {
+        $file = self::fileFor($productId);
+
+        if ($file === null) {
             return null;
         }
 

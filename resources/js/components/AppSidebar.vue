@@ -7,7 +7,6 @@ import {
     FilePlus2,
     LayoutGrid,
     LayoutList,
-    PlugZap,
     Users,
 } from '@lucide/vue';
 import { computed } from 'vue';
@@ -25,7 +24,6 @@ import {
 } from '@/components/ui/sidebar';
 import { useCurrentUrl } from '@/composables/useCurrentUrl';
 import { dashboard } from '@/routes';
-import { index as adminSync } from '@/routes/admin/sync';
 import { index as adminUsers } from '@/routes/admin/users';
 import { index as notifications } from '@/routes/notifications';
 import { create, drafts, index as orders } from '@/routes/orders';
@@ -61,18 +59,17 @@ const mainNavItems = computed<NavItem[]>(() => [
     ...(can.value.create_orders
         ? [{ title: 'Draf & antrean', href: drafts(), icon: FileClock }]
         : []),
-    ...(can.value.approve_orders
-        ? [{ title: 'Rekap produk', href: recap(), icon: LayoutList }]
+    ...(can.value.view_recap
+        ? [
+              { title: 'Rekap produk', href: recap(), icon: LayoutList },
+              { title: 'PO baru', href: notifications(), icon: Bell },
+          ]
         : []),
-    { title: 'Notifikasi', href: notifications(), icon: Bell },
 ]);
 
 const adminNavItems = computed<NavItem[]>(() =>
     can.value.admin
-        ? [
-              { title: 'Pengguna', href: adminUsers(), icon: Users },
-              { title: 'Integrasi ERP', href: adminSync(), icon: PlugZap },
-          ]
+        ? [{ title: 'Pengguna', href: adminUsers(), icon: Users }]
         : [],
 );
 </script>

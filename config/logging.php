@@ -1,5 +1,6 @@
 <?php
 
+use Monolog\Formatter\JsonFormatter;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -19,6 +20,21 @@ return [
     */
 
     'default' => env('LOG_CHANNEL', 'stack'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Audit Log Channel (SalesPO)
+    |--------------------------------------------------------------------------
+    |
+    | Audit log SalesPO ditulis ke berkas, bukan tabel, karena database pengguna
+    | hanya berisi 6 tabel miliknya (ADR-0007). Test memakai channel "null".
+    |
+    | env() membaca LOG_AUDIT_CHANNEL=null sebagai null PHP; AuditTrail memetakan
+    | null ke channel "null" (tidak dicatat) dan nilai kosong ke channel "audit".
+    |
+    */
+
+    'audit_channel' => env('LOG_AUDIT_CHANNEL', 'audit'),
 
     /*
     |--------------------------------------------------------------------------
@@ -129,6 +145,17 @@ return [
         'null' => [
             'driver' => 'monolog',
             'handler' => NullHandler::class,
+        ],
+
+        // Audit SalesPO: satu berkas JSON per hari (storage/logs/audit-YYYY-MM-DD.log),
+        // disimpan SALESPO_AUDIT_RETENTION_DAYS hari (default 730 = 2 tahun).
+        'audit' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/audit.log'),
+            'level' => 'info',
+            'max_files' => (int) env('SALESPO_AUDIT_RETENTION_DAYS', 730),
+            'formatter' => JsonFormatter::class,
+            'replace_placeholders' => false,
         ],
 
         'emergency' => [

@@ -3,12 +3,11 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Actions\Users\CreateUser;
-use App\Actions\Users\ResetUserTwoFactor;
 use App\Actions\Users\UpdateUser;
 use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\UserFormRequest;
-use App\Models\Erp\Employee;
+use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
@@ -19,7 +18,8 @@ use Inertia\Inertia;
 use Inertia\Response;
 
 /**
- * Pengelolaan akun oleh Admin (registrasi publik dimatikan).
+ * Pengelolaan akun tabel `user` oleh Admin (registrasi publik dimatikan).
+ * Peran ditentukan oleh baris permission yang dipilih (permission.Type).
  */
 class UserController extends Controller
 {
@@ -29,36 +29,39 @@ class UserController extends Controller
 
         $filters = $request->validate([
             'q' => ['nullable', 'string', 'max:100'],
-            'role' => ['nullable', 'in:'.implode(',', array_column(UserRole::cases(), 'value'))],
+            'role' => ['nullable', 'in:'.implode(',', [...array_column(UserRole::cases(), 'value'), 'none'])],
         ]);
 
+        $role = $filters['role'] ?? null;
+
         $users = User::query()
-            ->with('employee')
+            ->with('permissionRecord')
             ->when($filters['q'] ?? null, function (Builder $query, string $term): void {
                 $like = '%'.addcslashes($term, '%_\\').'%';
-                $query->where(fn (Builder $query) => $query->where('name', 'like', $like)->orWhere('username', 'like', $like));
+                $query->where(fn (Builder $query) => $query->where('SW', 'like', $like)->when(ctype_digit($term), fn (Builder $query) => $query->orWhere('ID', (int) $term)));
             })
-            ->when($filters['role'] ?? null, fn (Builder $query, string $role) => $query->where('role', $role))
-            ->orderBy('name')
+            ->when($role === 'none', fn (Builder $query) => $query->whereDoesntHave('permissionRecord', fn (Builder $permission) => $permission->granting()))
+            ->when($role !== null && $role !== 'none', fn (Builder $query) => $query->withRole(UserRole::from((string) $role)))
+            ->orderBy('SW')
             ->paginate(20)
             ->withQueryString()
             ->through(fn (User $user): array => [
-                'ulid' => $user->ulid,
-                'name' => $user->name,
-                'username' => $user->username,
-                'email' => $user->email,
-                'role' => $user->role->value,
-                'role_label' => $user->role->label(),
-                'employee' => $user->employee !== null ? $user->employee->SW.' — '.$user->employee->Description : null,
-                'is_active' => $user->is_active,
-                'two_factor' => $user->hasConfirmedTwoFactor(),
-                'last_login_at' => $user->last_login_at?->toIso8601String(),
+                'id' => $user->ID,
+                'username' => $user->SW,
+                'permission' => $user->permissionRecord !== null
+                    ? $user->permissionRecord->ID.' — '.$user->permissionRecord->Module.' ('.$user->permissionRecord->Type.')'
+                    : '#'.$user->Permission.' (tidak ditemukan)',
+                'role' => $user->role()?->value,
+                'role_label' => $user->role()?->label() ?? 'Tanpa akses',
             ]);
 
         return Inertia::render('admin/users/Index', [
             'users' => $users,
-            'filters' => ['q' => $filters['q'] ?? '', 'role' => $filters['role'] ?? ''],
-            'roles' => UserRole::options(),
+            'filters' => ['q' => $filters['q'] ?? '', 'role' => $role ?? ''],
+            'roles' => [
+                ...array_map(fn (UserRole $role): array => ['value' => $role->value, 'label' => $role->label()], UserRole::cases()),
+                ['value' => 'none', 'label' => 'Tanpa akses'],
+            ],
         ]);
     }
 
@@ -67,18 +70,18 @@ class UserController extends Controller
         Gate::authorize('create', User::class);
 
         return Inertia::render('admin/users/Form', [
-            'user' => null,
+            'account' => null,
             ...$this->formOptions(),
         ]);
     }
 
     public function store(UserFormRequest $request, CreateUser $action): RedirectResponse
     {
-        /** @var array{name: string, username: string, email?: string|null, password: string, role: string, employee_id?: int|null, is_active?: bool} $data */
+        /** @var array{user_id?: int|null, username: string, password: string, permission_id: int} $data */
         $data = $request->validated();
         $user = $action->handle($request->user(), $data);
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => "Akun {$user->username} dibuat."]);
+        Inertia::flash('toast', ['type' => 'success', 'message' => "Akun {$user->SW} (ID {$user->ID}) dibuat."]);
 
         return to_route('admin.users.index');
     }
@@ -88,15 +91,10 @@ class UserController extends Controller
         Gate::authorize('update', $user);
 
         return Inertia::render('admin/users/Form', [
-            'user' => [
-                'ulid' => $user->ulid,
-                'name' => $user->name,
-                'username' => $user->username,
-                'email' => $user->email,
-                'role' => $user->role->value,
-                'employee_id' => $user->employee_id,
-                'is_active' => $user->is_active,
-                'two_factor' => $user->hasConfirmedTwoFactor(),
+            'account' => [
+                'id' => $user->ID,
+                'username' => $user->SW,
+                'permission_id' => $user->Permission,
             ],
             ...$this->formOptions(),
         ]);
@@ -104,24 +102,13 @@ class UserController extends Controller
 
     public function update(UserFormRequest $request, User $user, UpdateUser $action): RedirectResponse
     {
-        /** @var array{name: string, email?: string|null, password?: string|null, role: string, employee_id?: int|null, is_active?: bool} $data */
+        /** @var array{password?: string|null, permission_id: int} $data */
         $data = $request->validated();
         $action->handle($request->user(), $user, $data);
 
-        Inertia::flash('toast', ['type' => 'success', 'message' => "Akun {$user->username} diperbarui."]);
+        Inertia::flash('toast', ['type' => 'success', 'message' => "Akun {$user->SW} diperbarui."]);
 
         return to_route('admin.users.index');
-    }
-
-    public function resetTwoFactor(Request $request, User $user, ResetUserTwoFactor $action): RedirectResponse
-    {
-        Gate::authorize('resetTwoFactor', $user);
-
-        $action->handle($request->user(), $user);
-
-        Inertia::flash('toast', ['type' => 'success', 'message' => "2FA akun {$user->username} direset. Pengguna wajib mendaftar ulang saat login."]);
-
-        return back();
     }
 
     /**
@@ -130,13 +117,15 @@ class UserController extends Controller
     private function formOptions(): array
     {
         return [
-            'roles' => UserRole::options(),
-            'employees' => Employee::query()->orderBy('SW')->get(['ID', 'SW', 'Description', 'Active'])
-                ->map(fn (Employee $employee): array => [
-                    'value' => $employee->ID,
-                    'label' => $employee->SW.' — '.$employee->Description.($employee->Active === 'Y' ? '' : ' (nonaktif)'),
+            'permissions' => Permission::query()->orderBy('ID')->get()
+                ->map(fn (Permission $permission): array => [
+                    'value' => $permission->ID,
+                    'label' => $permission->ID.' — '.$permission->Module.' ('.$permission->Type.') → '
+                        .($permission->role()?->label() ?? 'tanpa akses SalesPO'),
                 ])->values()->all(),
+            'nextId' => User::nextId(),
             'passwordRules' => Password::defaults()->toPasswordRulesString(),
+            'passwordMax' => (int) config('salespo.password.max', 20),
         ];
     }
 }

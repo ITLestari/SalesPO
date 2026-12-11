@@ -10,7 +10,7 @@ import {
 import UserInfo from '@/components/UserInfo.vue';
 import { prepareLogout } from '@/lib/session';
 import { logout } from '@/routes';
-import { edit } from '@/routes/profile';
+import { edit } from '@/routes/security';
 import type { User } from '@/types';
 
 type Props = {
@@ -29,7 +29,7 @@ const handleLogout = () => {
 <template>
     <DropdownMenuLabel class="p-0 font-normal">
         <div class="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
-            <UserInfo :user="user" :show-email="true" />
+            <UserInfo :user="user" detailed />
         </div>
     </DropdownMenuLabel>
     <DropdownMenuSeparator />

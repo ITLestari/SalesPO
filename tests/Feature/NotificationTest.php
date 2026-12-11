@@ -1,51 +1,94 @@
 <?php
 
+use App\Support\OrderNotifications;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Testing\AssertableInertia as Assert;
 
-beforeEach(function () {
-    seedErp();
-    $this->mpc = mpcUser();
-    $this->order = createOrder(salesUser());
+/*
+|--------------------------------------------------------------------------
+| Notifikasi "PO baru" untuk MPC/Admin (tanpa tabel notifikasi, ADR-0007)
+|--------------------------------------------------------------------------
+*/
+
+beforeEach(fn () => seedErp());
+
+test('kunjungan pertama MPC memulai penanda dari PO terbaru (PO lama tidak dihitung)', function () {
+    createOrders(salesUser());
+
+    $this->actingAs(mpcUser())
+        ->get(route('dashboard'))
+        ->assertInertia(fn (Assert $page) => $page->where('notifications.unread', 0));
+
+    expect(OrderNotifications::lastSeen(mpcUser()))->toBe(2);
 });
 
-test('MPC menerima notifikasi PO baru dan jumlah belum dibaca dibagikan ke halaman', function () {
-    expect($this->mpc->unreadNotifications()->count())->toBe(1);
+test('MPC menerima hitungan PO baru dari sales, tidak termasuk PO buatannya sendiri', function () {
+    $this->actingAs(mpcUser())->get(route('dashboard'));
 
-    $this->actingAs($this->mpc)
+    createOrders(salesUser()); // 2 PO baru dari DIAN
+    createOrder(mpcUser(), ['salesman_id' => SALES_JEJE, 'lines' => [['customer_id' => CUSTOMER_MRK, 'qty' => [6 => 1]]]]);
+
+    $this->actingAs(mpcUser())
+        ->get(route('dashboard'))
+        ->assertInertia(fn (Assert $page) => $page->where('notifications.unread', 2));
+
+    // Admin punya penanda sendiri.
+    $this->actingAs(adminUser())
+        ->get(route('dashboard'))
+        ->assertInertia(fn (Assert $page) => $page->where('notifications.unread', 0));
+});
+
+test('halaman PO baru menandai PO yang belum dilihat lalu dapat ditandai semua sudah dilihat', function () {
+    $this->actingAs(mpcUser())->get(route('dashboard'));
+
+    createOrders(salesUser());
+    createOrder(mpcUser(), ['salesman_id' => SALES_JEJE, 'lines' => [['customer_id' => CUSTOMER_MRK, 'qty' => [6 => 1]]]]);
+
+    $this->actingAs(mpcUser())
         ->get(route('notifications.index'))
         ->assertOk()
         ->assertInertia(fn (Assert $page) => $page
             ->component('notifications/Index')
-            ->has('items.data', 1)
-            ->where('items.data.0.data.number', $this->order->number)
-            // Shared prop lonceng header tidak boleh tertimpa prop halaman.
-            ->where('notifications.unread', 1));
-});
-
-test('notifikasi dapat ditandai dibaca satu per satu atau sekaligus', function () {
-    $notification = $this->mpc->notifications()->sole();
-
-    $this->actingAs($this->mpc)
-        ->post(route('notifications.read', $notification->id))
-        ->assertRedirect();
-
-    expect($this->mpc->unreadNotifications()->count())->toBe(0);
-
-    createOrder(salesUser());
-    createOrder(salesUser());
-    expect($this->mpc->unreadNotifications()->count())->toBe(2);
-
-    $this->actingAs($this->mpc)->post(route('notifications.read-all'))->assertRedirect();
-
-    expect($this->mpc->unreadNotifications()->count())->toBe(0);
-});
-
-test('pengguna tidak dapat menandai notifikasi milik orang lain', function () {
-    $notification = $this->mpc->notifications()->sole();
+            ->has('items.data', 3)
+            ->where('items.data.0.id', 3)
+            ->where('items.data.0.is_new', false) // buatan MPC sendiri
+            ->where('items.data.1.is_new', true)
+            ->where('items.data.1.url', route('orders.show', 2, false))
+            ->where('items.data.2.is_new', true)
+            ->has('carats', 4)
+            ->where('notifications.unread', 2));
 
     $this->actingAs(mpcUser())
-        ->post(route('notifications.read', $notification->id))
-        ->assertNotFound();
+        ->from(route('notifications.index'))
+        ->post(route('notifications.read-all'))
+        ->assertRedirect(route('notifications.index'));
 
-    expect($notification->refresh()->read_at)->toBeNull();
+    $this->actingAs(mpcUser())
+        ->get(route('notifications.index'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->where('notifications.unread', 0)
+            ->where('items.data.1.is_new', false));
+});
+
+test('penanda yang hilang dari cache dimulai ulang tanpa membanjiri notifikasi', function () {
+    $this->actingAs(mpcUser())->get(route('dashboard'));
+    createOrders(salesUser());
+
+    Cache::forget(OrderNotifications::key(mpcUser()));
+
+    $this->actingAs(mpcUser())
+        ->get(route('dashboard'))
+        ->assertInertia(fn (Assert $page) => $page->where('notifications.unread', 0));
+});
+
+test('sales tidak menerima notifikasi PO baru', function () {
+    createOrder(mpcUser(), ['salesman_id' => SALES_DIAN]);
+
+    $this->actingAs(salesUser())
+        ->get(route('dashboard'))
+        ->assertInertia(fn (Assert $page) => $page->where('notifications.unread', 0));
+
+    expect(OrderNotifications::lastSeen(salesUser()))->toBeNull();
+
+    $this->actingAs(salesUser())->get(route('notifications.index'))->assertForbidden();
 });

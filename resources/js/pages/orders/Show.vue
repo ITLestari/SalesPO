@@ -1,21 +1,10 @@
 <script setup lang="ts">
-import { Head, Link, router, useForm } from '@inertiajs/vue3';
-import {
-    Ban,
-    CircleAlert,
-    CircleCheck,
-    FileDown,
-    History,
-    Pencil,
-    RotateCw,
-    Zap,
-} from '@lucide/vue';
+import { Head, Link, router } from '@inertiajs/vue3';
+import { CircleAlert, FileDown, Info, Pencil, Trash2 } from '@lucide/vue';
 import { computed, ref } from 'vue';
-import InputError from '@/components/InputError.vue';
-import ErpStatusBadge from '@/components/orders/ErpStatusBadge.vue';
+import { toast } from 'vue-sonner';
 import OrderGridView from '@/components/orders/OrderGridView.vue';
 import ProductCard from '@/components/orders/ProductCard.vue';
-import StatusBadge from '@/components/orders/StatusBadge.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -28,28 +17,23 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { formatDate, formatDateTime, formatNumber } from '@/lib/format';
-import { auditEventLabel } from '@/lib/labels';
-import { requeue } from '@/routes/admin/orders';
-import { approve, cancel, edit, index, pdf, show } from '@/routes/orders';
-import type { Carat, GridRow, HistoryEntry, OrderDetail } from '@/types';
+import { ApiError, api } from '@/lib/api';
+import { formatDateTime, formatNumber } from '@/lib/format';
+import { destroy, edit, index, pdf, show } from '@/routes/orders';
+import type { Carat, GridRow, OrderDetail } from '@/types';
 
 const props = defineProps<{
     order: OrderDetail;
     grid: {
         carats: Carat[];
+        salesman_code: string;
         rows: GridRow[];
         totals: Record<string, number> | number[];
     };
-    history: HistoryEntry[];
     can: {
         update: boolean;
-        cancel: boolean;
-        approve: boolean;
-        requeue: boolean;
+        delete: boolean;
     };
 }>();
 
@@ -57,205 +41,98 @@ defineOptions({
     layout: (page: { order: OrderDetail }) => ({
         breadcrumbs: [
             { title: 'Purchase Order', href: index() },
-            { title: page.order.number, href: show(page.order.ulid) },
+            { title: `PO ${page.order.number}`, href: show(page.order.id) },
         ],
     }),
 });
 
-const approveOpen = ref(false);
-const cancelOpen = ref(false);
-const approving = ref(false);
-const requeueing = ref(false);
-
-const cancelForm = useForm({
-    reason: '',
-    version: props.order.version,
-});
+const deleteOpen = ref(false);
+const deleting = ref(false);
+const deleteError = ref<string | null>(null);
 
 const groups = computed(() => [
     {
-        salesman_code: props.order.salesman_code,
+        salesman_code: props.grid.salesman_code,
         rows: props.grid.rows,
         total: props.order.total_qty,
     },
 ]);
 
-function approveOrder(): void {
-    approving.value = true;
-    router.post(
-        approve.url(props.order.ulid),
-        { version: props.order.version },
-        {
-            preserveScroll: true,
-            onFinish: () => {
-                approving.value = false;
-                approveOpen.value = false;
+async function deleteOrder(): Promise<void> {
+    deleting.value = true;
+    deleteError.value = null;
+
+    try {
+        const response = await api<{ message: string; url: string }>(
+            destroy.url(props.order.id),
+            {
+                method: 'DELETE',
+                body: { version: props.order.version },
             },
-        },
-    );
-}
-
-function cancelOrder(): void {
-    cancelForm.version = props.order.version;
-    cancelForm.post(cancel.url(props.order.ulid), {
-        preserveScroll: true,
-        onSuccess: () => {
-            cancelOpen.value = false;
-            cancelForm.reset();
-        },
-    });
-}
-
-function requeueOrder(): void {
-    requeueing.value = true;
-    router.post(
-        requeue.url(props.order.ulid),
-        {},
-        {
-            preserveScroll: true,
-            onFinish: () => {
-                requeueing.value = false;
-            },
-        },
-    );
-}
-
-function describeChange(entry: HistoryEntry): string | null {
-    if (entry.event === 'purchase_order.cancelled') {
-        const reason = entry.new?.reason;
-
-        return typeof reason === 'string' ? `Alasan: ${reason}` : null;
-    }
-
-    if (
-        entry.event === 'purchase_order.erp_accepted' ||
-        entry.event === 'purchase_order.erp_rejected'
-    ) {
-        const reference = entry.new?.erp_reference;
-        const message = entry.new?.erp_message;
-
-        return (
-            [
-                typeof reference === 'string' ? `Ref ERP: ${reference}` : null,
-                typeof message === 'string' ? message : null,
-            ]
-                .filter(Boolean)
-                .join(' · ') || null
         );
+
+        deleteOpen.value = false;
+        toast.success(response.data.message);
+        router.visit(response.data.url);
+    } catch (error) {
+        deleteError.value =
+            error instanceof ApiError
+                ? error.message
+                : 'PO gagal dihapus. Coba lagi.';
+    } finally {
+        deleting.value = false;
     }
+}
 
-    if (entry.event === 'purchase_order.updated') {
-        const before = entry.old?.total_qty;
-        const after = entry.new?.total_qty;
-
-        return typeof before === 'number' &&
-            typeof after === 'number' &&
-            before !== after
-            ? `Total ${formatNumber(before)} → ${formatNumber(after)} pcs`
-            : null;
-    }
-
-    return null;
+function reload(): void {
+    deleteOpen.value = false;
+    router.reload();
 }
 </script>
 
 <template>
-    <Head :title="order.number" />
+    <Head :title="`PO ${order.number}`" />
 
     <div class="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-6">
-        <PageHeader :title="order.number">
+        <PageHeader :title="`PO ${order.number}`">
             <template #meta>
-                <div class="flex flex-wrap items-center gap-2 pt-1">
-                    <StatusBadge
-                        :status="order.status"
-                        :label="order.status_label"
-                    />
-                    <ErpStatusBadge
-                        :status="order.erp_status"
-                        :label="order.erp_status_label"
-                    />
-                    <span
-                        v-if="order.is_urgent"
-                        class="inline-flex items-center gap-1 rounded-full border border-orange-300 bg-orange-50 px-2 py-0.5 text-xs font-semibold text-orange-800 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-200"
-                    >
-                        <Zap class="size-3.5" aria-hidden="true" />
-                        Patas
-                    </span>
-                </div>
+                <p class="pt-1 text-sm text-muted-foreground">
+                    {{ formatDateTime(order.created_at) }} · dibuat oleh
+                    {{ order.created_by }}
+                </p>
             </template>
             <template #actions>
                 <Button variant="outline" size="sm" as-child>
-                    <a
-                        :href="pdf.url(order.ulid)"
-                        target="_blank"
-                        rel="noopener"
-                    >
+                    <a :href="pdf.url(order.id)" target="_blank" rel="noopener">
                         <FileDown />
                         PDF
                     </a>
                 </Button>
                 <Button v-if="can.update" variant="outline" size="sm" as-child>
-                    <Link :href="edit(order.ulid)">
+                    <Link :href="edit(order.id)">
                         <Pencil />
                         Ubah
                     </Link>
                 </Button>
                 <Button
-                    v-if="can.cancel"
+                    v-if="can.delete"
                     variant="outline"
                     size="sm"
                     class="text-red-700 hover:text-red-800 dark:text-red-400"
-                    @click="cancelOpen = true"
+                    @click="deleteOpen = true"
                 >
-                    <Ban />
-                    Batalkan
-                </Button>
-                <Button
-                    v-if="can.approve"
-                    size="sm"
-                    @click="approveOpen = true"
-                >
-                    <CircleCheck />
-                    Setujui (Posting)
-                </Button>
-                <Button
-                    v-if="can.requeue"
-                    size="sm"
-                    variant="secondary"
-                    :disabled="requeueing"
-                    @click="requeueOrder"
-                >
-                    <Spinner v-if="requeueing" />
-                    <RotateCw v-else />
-                    Kirim ulang ke ERP
+                    <Trash2 />
+                    Hapus
                 </Button>
             </template>
         </PageHeader>
 
-        <Alert v-if="order.status === 'C'" variant="destructive">
-            <Ban />
-            <AlertTitle>PO dibatalkan</AlertTitle>
+        <Alert v-if="!can.update && !can.delete">
+            <Info />
+            <AlertTitle>PO tidak dapat diubah lagi oleh sales</AlertTitle>
             <AlertDescription>
-                <p>
-                    Oleh {{ order.cancelled_by ?? '-' }} pada
-                    {{ formatDateTime(order.cancelled_at) }}.
-                </p>
-                <p v-if="order.cancel_reason">
-                    Alasan: {{ order.cancel_reason }}
-                </p>
-            </AlertDescription>
-        </Alert>
-
-        <Alert v-if="order.erp_status === 'rejected'" variant="destructive">
-            <CircleAlert />
-            <AlertTitle>Ditolak ERP</AlertTitle>
-            <AlertDescription>
-                <p>
-                    {{ order.erp_message ?? 'ERP tidak menyertakan alasan.' }}
-                </p>
-                <p v-if="can.requeue">
-                    Perbaiki data master di ERP bila perlu, lalu kirim ulang.
-                </p>
+                Sales hanya dapat mengubah atau menghapus PO pada hari yang sama
+                dengan tanggal order. Hubungi MPC bila perlu perubahan.
             </AlertDescription>
         </Alert>
 
@@ -264,13 +141,16 @@ function describeChange(entry: HistoryEntry): string | null {
                 <CardContent>
                     <ProductCard
                         :label="order.product.label"
+                        :product-id="order.product.id"
                         :photo-url="order.product.photo_url"
-                        :weight-min="order.product.weight_min"
-                        :weight-max="order.product.weight_max"
-                        :is-dc="order.product.is_dc"
-                        :platform-tray="order.product.platform_tray"
-                        :min-order="order.product.min_order"
+                        :platform="order.product.platform"
                     />
+                    <p
+                        v-if="!order.product.is_active"
+                        class="mt-3 text-center text-xs text-muted-foreground"
+                    >
+                        Produk ini sudah tidak aktif di katalog.
+                    </p>
                 </CardContent>
             </Card>
 
@@ -282,45 +162,22 @@ function describeChange(entry: HistoryEntry): string | null {
                     <dl
                         class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm"
                     >
+                        <dt class="text-muted-foreground">No. PO</dt>
+                        <dd class="font-medium tabular-nums">
+                            {{ order.number }}
+                        </dd>
                         <dt class="text-muted-foreground">ADMIN</dt>
                         <dd class="font-medium">{{ order.salesman_code }}</dd>
-                        <dt class="text-muted-foreground">Tanggal</dt>
-                        <dd>{{ formatDate(order.trans_date) }}</dd>
-                        <dt class="text-muted-foreground">Kebutuhan</dt>
-                        <dd>{{ formatDate(order.require_date) }}</dd>
+                        <dt class="text-muted-foreground">Customer</dt>
+                        <dd class="font-medium">{{ order.customer_label }}</dd>
+                        <dt class="text-muted-foreground">Tanggal order</dt>
+                        <dd>{{ formatDateTime(order.created_at) }}</dd>
+                        <dt class="text-muted-foreground">Dibuat oleh</dt>
+                        <dd>{{ order.created_by }}</dd>
                         <dt class="text-muted-foreground">Total</dt>
                         <dd class="font-semibold">
                             {{ formatNumber(order.total_qty) }} pcs
                         </dd>
-                        <template v-if="order.note">
-                            <dt class="text-muted-foreground">Catatan</dt>
-                            <dd>{{ order.note }}</dd>
-                        </template>
-                        <dt class="text-muted-foreground">Dibuat</dt>
-                        <dd>
-                            {{ order.created_by }}
-                            <span class="block text-xs text-muted-foreground">{{
-                                formatDateTime(order.submitted_at)
-                            }}</span>
-                        </dd>
-                        <template v-if="order.approved_by">
-                            <dt class="text-muted-foreground">Disetujui</dt>
-                            <dd>
-                                {{ order.approved_by }}
-                                <span
-                                    class="block text-xs text-muted-foreground"
-                                    >{{
-                                        formatDateTime(order.approved_at)
-                                    }}</span
-                                >
-                            </dd>
-                        </template>
-                        <template v-if="order.erp_reference">
-                            <dt class="text-muted-foreground">Ref ERP</dt>
-                            <dd class="font-mono text-xs">
-                                {{ order.erp_reference }}
-                            </dd>
-                        </template>
                     </dl>
                 </CardContent>
             </Card>
@@ -335,116 +192,51 @@ function describeChange(entry: HistoryEntry): string | null {
                 :total="order.total_qty"
             />
         </section>
-
-        <section aria-labelledby="history-title" class="space-y-3">
-            <h2
-                id="history-title"
-                class="flex items-center gap-2 font-semibold"
-            >
-                <History class="size-4" aria-hidden="true" />
-                Riwayat
-            </h2>
-            <ol class="space-y-3 border-l pl-4">
-                <li v-for="entry in history" :key="entry.id" class="relative">
-                    <span
-                        class="absolute top-1.5 -left-[21px] size-2.5 rounded-full border-2 border-background bg-muted-foreground"
-                        aria-hidden="true"
-                    />
-                    <p class="text-sm font-medium">
-                        {{ auditEventLabel(entry.event) }}
-                    </p>
-                    <p class="text-xs text-muted-foreground">
-                        {{ entry.user }} · {{ formatDateTime(entry.at) }}
-                    </p>
-                    <p
-                        v-if="describeChange(entry)"
-                        class="mt-0.5 text-xs text-muted-foreground"
-                    >
-                        {{ describeChange(entry) }}
-                    </p>
-                </li>
-                <li
-                    v-if="history.length === 0"
-                    class="text-sm text-muted-foreground"
-                >
-                    Belum ada riwayat.
-                </li>
-            </ol>
-        </section>
     </div>
 
-    <Dialog v-model:open="approveOpen">
+    <Dialog v-model:open="deleteOpen">
         <DialogContent>
             <DialogHeader>
-                <DialogTitle>Setujui {{ order.number }}?</DialogTitle>
+                <DialogTitle>Hapus PO {{ order.number }}?</DialogTitle>
                 <DialogDescription>
-                    Status berubah menjadi Posting dan PO masuk antrean ke ERP.
-                    PO yang sudah Posting tidak bisa diubah atau dibatalkan dari
-                    SalesPO.
+                    PO dihapus permanen dari SalesPO dan tidak bisa
+                    dikembalikan. Pastikan PO ini belum diproses MPC di ERP.
                 </DialogDescription>
             </DialogHeader>
             <p class="text-sm">
                 {{ order.product_label }} · {{ order.salesman_code }} ·
+                {{ order.customer_label }} ·
                 <b>{{ formatNumber(order.total_qty) }} pcs</b>
             </p>
+            <Alert v-if="deleteError" variant="destructive">
+                <CircleAlert />
+                <AlertTitle>PO belum terhapus</AlertTitle>
+                <AlertDescription>
+                    <p>{{ deleteError }}</p>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        class="mt-3"
+                        @click="reload"
+                    >
+                        Muat ulang data PO
+                    </Button>
+                </AlertDescription>
+            </Alert>
             <DialogFooter class="gap-2">
-                <Button variant="outline" @click="approveOpen = false">
+                <Button variant="outline" @click="deleteOpen = false">
                     Kembali
                 </Button>
-                <Button :disabled="approving" @click="approveOrder">
-                    <Spinner v-if="approving" />
-                    <CircleCheck v-else />
-                    Setujui
+                <Button
+                    variant="destructive"
+                    :disabled="deleting"
+                    @click="deleteOrder"
+                >
+                    <Spinner v-if="deleting" />
+                    <Trash2 v-else />
+                    Hapus PO
                 </Button>
             </DialogFooter>
-        </DialogContent>
-    </Dialog>
-
-    <Dialog v-model:open="cancelOpen">
-        <DialogContent>
-            <form class="grid gap-4" @submit.prevent="cancelOrder">
-                <DialogHeader>
-                    <DialogTitle>Batalkan {{ order.number }}?</DialogTitle>
-                    <DialogDescription>
-                        PO berstatus Batal tidak diproses lebih lanjut dan tidak
-                        dikirim ke ERP.
-                    </DialogDescription>
-                </DialogHeader>
-                <div class="grid gap-2">
-                    <Label for="cancel-reason">Alasan pembatalan</Label>
-                    <Input
-                        id="cancel-reason"
-                        v-model="cancelForm.reason"
-                        v-focus
-                        required
-                        minlength="3"
-                        maxlength="100"
-                        placeholder="Mis. customer membatalkan pesanan"
-                        :aria-invalid="
-                            cancelForm.errors.reason ? 'true' : undefined
-                        "
-                    />
-                    <InputError :message="cancelForm.errors.reason" />
-                </div>
-                <DialogFooter class="gap-2">
-                    <Button
-                        type="button"
-                        variant="outline"
-                        @click="cancelOpen = false"
-                    >
-                        Kembali
-                    </Button>
-                    <Button
-                        type="submit"
-                        variant="destructive"
-                        :disabled="cancelForm.processing"
-                    >
-                        <Spinner v-if="cancelForm.processing" />
-                        <Ban v-else />
-                        Batalkan PO
-                    </Button>
-                </DialogFooter>
-            </form>
         </DialogContent>
     </Dialog>
 </template>

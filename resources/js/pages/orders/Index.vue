@@ -1,34 +1,30 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
 import { watchDebounced } from '@vueuse/core';
-import { ClipboardList, FilePlus2, Search, X, Zap } from '@lucide/vue';
+import { ClipboardList, FilePlus2, Pencil, Search, X } from '@lucide/vue';
 import { computed, reactive } from 'vue';
 import EmptyState from '@/components/EmptyState.vue';
 import NativeSelect from '@/components/NativeSelect.vue';
-import ErpStatusBadge from '@/components/orders/ErpStatusBadge.vue';
-import StatusBadge from '@/components/orders/StatusBadge.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import Pagination from '@/components/Pagination.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { formatDate, formatNumber, splitProductLabel } from '@/lib/format';
-import { create, index, show } from '@/routes/orders';
-import type { Option, OrderSummary, Paginated } from '@/types';
+import { formatDateTime, formatNumber, splitProductLabel } from '@/lib/format';
+import { create, edit, index, show } from '@/routes/orders';
+import type { Carat, Option, OrderListItem, Paginated } from '@/types';
 
 type Filters = {
     q: string;
-    status: string;
-    erp: string;
     from: string;
     to: string;
     salesman: string;
 };
 
 const props = defineProps<{
-    orders: Paginated<OrderSummary>;
+    orders: Paginated<OrderListItem>;
     filters: Filters;
-    statuses: Option[];
+    carats: Carat[];
     salesmen: Option[];
     canCreate: boolean;
 }>();
@@ -41,17 +37,10 @@ defineOptions({
 
 const filters = reactive<Filters>({ ...props.filters });
 
-const erpOptions: Option[] = [
-    { value: 'queued', label: 'Antre ke ERP' },
-    { value: 'delivered', label: 'Diambil ERP' },
-    { value: 'accepted', label: 'Diterima ERP' },
-    { value: 'rejected', label: 'Ditolak ERP' },
-];
-
 const activeFilterCount = computed(
     () =>
-        ['status', 'erp', 'from', 'to', 'salesman'].filter(
-            (key) => filters[key as keyof Filters] !== '',
+        (['from', 'to', 'salesman'] as const).filter(
+            (key) => filters[key] !== '',
         ).length,
 );
 
@@ -73,15 +62,14 @@ function apply(): void {
 }
 
 function reset(): void {
-    Object.assign(filters, {
-        q: '',
-        status: '',
-        erp: '',
-        from: '',
-        to: '',
-        salesman: '',
-    });
+    Object.assign(filters, { q: '', from: '', to: '', salesman: '' });
     apply();
+}
+
+function qty(order: OrderListItem, caratId: number): string {
+    const value = order.qty[String(caratId)] ?? 0;
+
+    return value > 0 ? formatNumber(value) : '';
 }
 
 watchDebounced(() => filters.q, apply, { debounce: 400 });
@@ -93,7 +81,7 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
     <div class="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 md:p-6">
         <PageHeader
             title="Purchase Order"
-            description="Daftar PO sesuai hak akses Anda. Status A = Aktif, P = Posting, C = Batal."
+            description="Daftar PO sesuai hak akses Anda. Satu PO = satu produk untuk satu customer."
         >
             <template #actions>
                 <Button v-if="canCreate" as-child>
@@ -122,27 +110,7 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     v-model="filters.q"
                     type="search"
                     class="pl-8"
-                    placeholder="Cari nomor PO / produk…"
-                />
-            </div>
-            <div>
-                <Label for="status" class="sr-only">Status</Label>
-                <NativeSelect
-                    id="status"
-                    v-model="filters.status"
-                    :options="statuses"
-                    placeholder="Semua status"
-                    @change="apply"
-                />
-            </div>
-            <div>
-                <Label for="erp" class="sr-only">Status ERP</Label>
-                <NativeSelect
-                    id="erp"
-                    v-model="filters.erp"
-                    :options="erpOptions"
-                    placeholder="Semua status ERP"
-                    @change="apply"
+                    placeholder="Cari no. PO / produk / customer…"
                 />
             </div>
             <div class="flex items-center gap-2 sm:col-span-2 lg:col-span-2">
@@ -165,7 +133,7 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     @change="apply"
                 />
             </div>
-            <div v-if="salesmen.length > 0" class="sm:col-span-1 lg:col-span-2">
+            <div v-if="salesmen.length > 0">
                 <Label for="salesman" class="sr-only">Salesman</Label>
                 <NativeSelect
                     id="salesman"
@@ -177,7 +145,7 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
             </div>
             <div
                 v-if="activeFilterCount > 0 || filters.q"
-                class="flex items-center sm:col-span-1"
+                class="flex items-center"
             >
                 <Button type="button" variant="ghost" size="sm" @click="reset">
                     <X />
@@ -213,37 +181,47 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                             <th scope="col" class="px-4 py-2.5">No. PO</th>
                             <th scope="col" class="px-4 py-2.5">Tanggal</th>
                             <th scope="col" class="px-4 py-2.5">Admin</th>
+                            <th scope="col" class="px-4 py-2.5">Customer</th>
                             <th scope="col" class="px-4 py-2.5">Produk</th>
+                            <th
+                                v-for="carat in carats"
+                                :key="carat.id"
+                                scope="col"
+                                class="border-b-4 px-2 py-2.5 text-center"
+                                :style="{ borderBottomColor: carat.color }"
+                            >
+                                {{ carat.code }}
+                            </th>
                             <th scope="col" class="px-4 py-2.5 text-right">
                                 Total
                             </th>
-                            <th scope="col" class="px-4 py-2.5">Status</th>
+                            <th scope="col" class="px-2 py-2.5">
+                                <span class="sr-only">Aksi</span>
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
                         <tr
                             v-for="order in orders.data"
-                            :key="order.ulid"
+                            :key="order.id"
                             class="border-t hover:bg-muted/30"
                         >
-                            <td class="px-4 py-2.5 font-medium">
+                            <td class="px-4 py-2.5 font-medium tabular-nums">
                                 <Link
-                                    :href="show(order.ulid)"
+                                    :href="show(order.id)"
                                     class="underline-offset-4 hover:underline"
                                 >
                                     {{ order.number }}
                                 </Link>
-                                <Zap
-                                    v-if="order.is_urgent"
-                                    class="ml-1 inline size-3.5 text-orange-600"
-                                    aria-label="Patas"
-                                />
                             </td>
                             <td class="px-4 py-2.5 whitespace-nowrap">
-                                {{ formatDate(order.trans_date) }}
+                                {{ formatDateTime(order.created_at) }}
                             </td>
                             <td class="px-4 py-2.5">
                                 {{ order.salesman_code }}
+                            </td>
+                            <td class="px-4 py-2.5">
+                                {{ order.customer_label }}
                             </td>
                             <td class="px-4 py-2.5">
                                 {{
@@ -253,20 +231,32 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                                     splitProductLabel(order.product_label).size
                                 }}</span>
                             </td>
-                            <td class="px-4 py-2.5 text-right tabular-nums">
+                            <td
+                                v-for="carat in carats"
+                                :key="carat.id"
+                                class="px-2 py-2.5 text-center tabular-nums"
+                            >
+                                {{ qty(order, carat.id) }}
+                            </td>
+                            <td
+                                class="px-4 py-2.5 text-right font-semibold tabular-nums"
+                            >
                                 {{ formatNumber(order.total_qty) }}
                             </td>
-                            <td class="px-4 py-2.5">
-                                <div class="flex flex-wrap gap-1">
-                                    <StatusBadge
-                                        :status="order.status"
-                                        :label="order.status_label"
-                                    />
-                                    <ErpStatusBadge
-                                        :status="order.erp_status"
-                                        :label="order.erp_status_label"
-                                    />
-                                </div>
+                            <td class="px-2 py-2.5 text-right">
+                                <Button
+                                    v-if="order.can_update"
+                                    variant="ghost"
+                                    size="icon"
+                                    as-child
+                                >
+                                    <Link
+                                        :href="edit(order.id)"
+                                        :aria-label="`Ubah PO ${order.number}`"
+                                    >
+                                        <Pencil />
+                                    </Link>
+                                </Button>
                             </td>
                         </tr>
                     </tbody>
@@ -275,20 +265,15 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
 
             <!-- Ponsel -->
             <ul class="space-y-2 md:hidden">
-                <li v-for="order in orders.data" :key="order.ulid">
+                <li v-for="order in orders.data" :key="order.id">
                     <Link
-                        :href="show(order.ulid)"
+                        :href="show(order.id)"
                         class="block rounded-xl border p-3 transition-colors hover:bg-muted/30"
                     >
                         <div class="flex items-start justify-between gap-2">
                             <div class="min-w-0">
-                                <p class="font-semibold">
-                                    {{ order.number }}
-                                    <Zap
-                                        v-if="order.is_urgent"
-                                        class="inline size-3.5 text-orange-600"
-                                        aria-label="Patas"
-                                    />
+                                <p class="font-semibold tabular-nums">
+                                    PO {{ order.number }}
                                 </p>
                                 <p class="truncate text-sm">
                                     {{
@@ -304,24 +289,30 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                                         }}</span
                                     >
                                 </p>
+                                <p
+                                    class="truncate text-sm text-muted-foreground"
+                                >
+                                    {{ order.customer_label }}
+                                </p>
                             </div>
-                            <StatusBadge
-                                :status="order.status"
-                                :label="order.status_label"
-                            />
+                            <span
+                                class="shrink-0 font-semibold whitespace-nowrap tabular-nums"
+                                >{{ formatNumber(order.total_qty) }} pcs</span
+                            >
                         </div>
                         <div
                             class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
                         >
-                            <span>{{ formatDate(order.trans_date) }}</span>
+                            <span>{{ formatDateTime(order.created_at) }}</span>
                             <span>{{ order.salesman_code }}</span>
-                            <span class="font-medium text-foreground"
-                                >{{ formatNumber(order.total_qty) }} pcs</span
-                            >
-                            <ErpStatusBadge
-                                :status="order.erp_status"
-                                :label="order.erp_status_label"
-                            />
+                            <template v-for="carat in carats" :key="carat.id">
+                                <span v-if="qty(order, carat.id) !== ''"
+                                    >{{ carat.code }}:
+                                    <b class="text-foreground">{{
+                                        qty(order, carat.id)
+                                    }}</b></span
+                                >
+                            </template>
                         </div>
                     </Link>
                 </li>

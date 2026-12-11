@@ -2,14 +2,11 @@
 
 namespace App\Http\Controllers\Integration;
 
-use App\Actions\Integration\AcknowledgeOutboxEvent;
-use App\Actions\Integration\PullOutboxEvents;
 use App\Actions\Integration\StoreProductPhoto;
 use App\Actions\MasterData\UpsertMasterData;
 use App\Http\Controllers\Controller;
-use App\Http\Requests\Integration\AcknowledgeOutboxRequest;
 use App\Http\Requests\Integration\UpsertMasterDataRequest;
-use App\Models\OutboxEvent;
+use App\Models\ProductOrder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -55,40 +52,55 @@ class IntegrationController extends Controller
         ));
     }
 
-    public function pullOutbox(Request $request, PullOutboxEvents $action): JsonResponse
+    /**
+     * Daftar PO untuk ERP dengan nama kolom tabel pengguna, urut ID.
+     * - after_id: ambil PO dengan ID > after_id (penarikan bertahap);
+     * - from/to: batasi tanggal order (CreateDate), mis. untuk rekonsiliasi harian karena
+     *   PO dapat diubah/dihapus dan tabel tidak punya kolom waktu ubah.
+     */
+    public function orders(Request $request): JsonResponse
     {
-        $max = (int) config('integration.outbox_batch_limit', 50);
-        $validated = $request->validate(['limit' => ['nullable', 'integer', 'min:1', 'max:'.$max]]);
-
-        $events = $action->handle((int) ($validated['limit'] ?? $max));
-
-        return response()->json([
-            'data' => $events->map(fn (OutboxEvent $event): array => [
-                'event_id' => $event->event_id,
-                'event_type' => $event->event_type,
-                'attempts' => $event->attempts,
-                'created_at' => $event->created_at?->toIso8601String(),
-                'payload' => $event->payload,
-            ])->values(),
-            'count' => $events->count(),
+        $max = (int) config('integration.orders_pull_limit', 200);
+        $validated = $request->validate([
+            'after_id' => ['nullable', 'integer', 'min:0', 'max:2147483647'],
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:'.$max],
         ]);
-    }
 
-    public function acknowledge(AcknowledgeOutboxRequest $request, OutboxEvent $event, AcknowledgeOutboxEvent $action): JsonResponse
-    {
-        $event = $action->handle(
-            $event,
-            (string) $request->validated('status'),
-            $request->validated('reference'),
-            $request->validated('message'),
-            (string) $request->attributes->get('integration_key_id'),
-        );
+        $limit = (int) ($validated['limit'] ?? $max);
+        $afterId = (int) ($validated['after_id'] ?? 0);
+
+        $orders = ProductOrder::query()
+            ->with('item')
+            ->where('ID', '>', $afterId)
+            ->createdBetween($validated['from'] ?? null, $validated['to'] ?? null)
+            ->orderBy('ID')
+            ->limit($limit + 1)
+            ->get();
+
+        $hasMore = $orders->count() > $limit;
+        $orders = $orders->take($limit);
+        $last = $orders->last();
 
         return response()->json([
-            'event_id' => $event->event_id,
-            'status' => $event->status,
-            'ack_status' => $event->ack_status,
-            'acked_at' => $event->acked_at?->toIso8601String(),
+            'data' => $orders->map(fn (ProductOrder $order): array => [
+                'ID' => $order->ID,
+                'CreateDate' => $order->CreateDate->format('Y-m-d H:i:s'),
+                'CreateBy' => $order->CreateBy,
+                'Product' => $order->Product,
+                'item' => $order->item !== null ? [
+                    'IDM' => $order->item->IDM,
+                    'Salesman' => $order->item->Salesman,
+                    'Customer' => $order->item->Customer,
+                    'Carat6K' => $order->item->Carat6K,
+                    'Carat8K' => $order->item->Carat8K,
+                    'Carat16K' => $order->item->Carat16K,
+                    'Carat17K' => $order->item->Carat17K,
+                ] : null,
+            ])->values(),
+            'next_after_id' => $last !== null ? $last->ID : $afterId,
+            'has_more' => $hasMore,
         ]);
     }
 }

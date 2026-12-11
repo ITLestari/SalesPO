@@ -2,40 +2,49 @@
 
 namespace App\Actions\Users;
 
-use App\Enums\UserRole;
 use App\Models\User;
 use App\Support\AuditTrail;
+use App\Support\TransactionRetry;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 /**
- * Admin membuat akun (registrasi publik dimatikan, ADR-0004).
+ * Admin membuat akun di tabel `user` (registrasi publik dimatikan).
+ * ID kosong → MAX(ID) + 1. Kata sandi disimpan teks biasa (ADR-0007).
  */
 final class CreateUser
 {
     /**
-     * @param  array{name: string, username: string, email?: string|null, password: string, role: string, employee_id?: int|null, is_active?: bool}  $data
+     * @param  array{user_id?: int|null, username: string, password: string, permission_id: int}  $data
      */
-    public function handle(User $actor, array $data): User
+    public function handle(?User $actor, array $data): User
     {
-        return DB::transaction(function () use ($actor, $data): User {
-            $user = User::query()->create([
-                'name' => $data['name'],
-                'username' => mb_strtolower(trim($data['username'])),
-                'email' => $data['email'] ?? null,
-                'password' => $data['password'],
-                'role' => UserRole::from($data['role']),
-                'employee_id' => $data['employee_id'] ?? null,
-                'is_active' => $data['is_active'] ?? true,
+        try {
+            $user = DB::transaction(function () use ($data): User {
+                $id = isset($data['user_id']) && (int) $data['user_id'] > 0
+                    ? (int) $data['user_id']
+                    : (int) User::query()->lockForUpdate()->max('ID') + 1;
+
+                return User::query()->create([
+                    'ID' => $id,
+                    'SW' => trim($data['username']),
+                    'Password' => $data['password'],
+                    'Permission' => (int) $data['permission_id'],
+                ]);
+            }, TransactionRetry::ATTEMPTS);
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages([
+                'user_id' => 'ID pengguna sudah dipakai. Kosongkan ID agar diisi otomatis, lalu simpan ulang.',
             ]);
+        }
 
-            AuditTrail::record('user.created', $user, new: [
-                'username' => $user->username,
-                'role' => $user->role->value,
-                'employee_id' => $user->employee_id,
-                'is_active' => $user->is_active,
-            ], user: $actor);
+        AuditTrail::record('user.created', $user, new: [
+            'ID' => $user->ID,
+            'SW' => $user->SW,
+            'Permission' => $user->Permission,
+        ], user: $actor);
 
-            return $user;
-        });
+        return $user;
     }
 }

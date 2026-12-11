@@ -2,32 +2,45 @@
 
 namespace App\Actions\Integration;
 
-use App\Models\CatalogItem;
+use App\Models\Product;
 use App\Support\AuditTrail;
+use App\Support\Catalog;
 use App\Support\ProductPhotos;
 use finfo;
 use GdImage;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Menyimpan foto produk dari konektor ERP ke disk privat (di luar public/).
- * Gambar divalidasi (ukuran, MIME dari isi file), lalu di-encode ulang dengan GD:
- * metadata (EXIF) terbuang, isi non-gambar tersembunyi ikut hilang, dan dimensi
- * diperkecil agar ringan di jaringan seluler.
+ * Menyimpan foto produk dari konektor ERP ke disk privat (di luar public/) dengan nama
+ * {product.ID}.{ext} (tabel product tidak punya kolom foto, ADR-0007).
+ *
+ * Gambar divalidasi (ukuran, MIME dari isi file), lalu di-encode ulang dengan GD: metadata
+ * (EXIF) terbuang, isi non-gambar tersembunyi ikut hilang, dan dimensi diperkecil agar ringan
+ * di jaringan seluler.
  */
 final class StoreProductPhoto
 {
     private const MAX_DIMENSION = 1000;
 
     /**
-     * @return array{file: string, size: int, mime: string, sha256: string}
+     * @return array{file: string, product_id: int, size: int, mime: string, sha256: string}
      */
     public function handle(string $filename, string $contents, string $keyId): array
     {
-        // Aturan nama sama dengan sisi penyajian (ProductPhotoController): tanpa '..' / pemisah path.
+        $filename = strtolower($filename);
+
         if (! ProductPhotos::isValidName($filename)) {
             throw ValidationException::withMessages([
-                'file' => 'Nama berkas foto tidak valid.',
+                'file' => 'Nama berkas foto harus {ID produk}.jpg|jpeg|png|webp.',
+            ]);
+        }
+
+        $productId = (int) pathinfo($filename, PATHINFO_FILENAME);
+        $extension = pathinfo($filename, PATHINFO_EXTENSION);
+
+        if (! Product::query()->whereKey($productId)->exists()) {
+            throw ValidationException::withMessages([
+                'file' => "Produk dengan ID {$productId} belum ada. Kirim master product terlebih dahulu.",
             ]);
         }
 
@@ -41,7 +54,6 @@ final class StoreProductPhoto
 
         $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($contents);
         $allowed = (array) config('salespo.photos.mimes', []);
-        $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
         $expectedMime = match ($extension) {
             'jpg', 'jpeg' => 'image/jpeg',
             'png' => 'image/png',
@@ -56,14 +68,14 @@ final class StoreProductPhoto
         }
 
         $stored = $this->reencode($contents, $expectedMime) ?? $contents;
+        $file = ProductPhotos::store($productId, $extension, $stored);
 
-        ProductPhotos::disk()->put(ProductPhotos::path($filename), $stored);
-
-        // Ubah updated_at kartu katalog pemakai foto ini agar URL foto (ber-versi) diperbarui di perangkat.
-        CatalogItem::query()->where('photo', $filename)->update(['updated_at' => now()]);
+        // URL foto ber-versi berubah → perangkat mengunduh ulang katalog.
+        Catalog::forget();
 
         $result = [
-            'file' => $filename,
+            'file' => $file,
+            'product_id' => $productId,
             'size' => strlen($stored),
             'mime' => $expectedMime,
             'sha256' => hash('sha256', $stored),

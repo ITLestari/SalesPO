@@ -1,40 +1,31 @@
 <script setup lang="ts">
-import { ImageOff, Zap } from '@lucide/vue';
+import { ImageOff } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
-import { formatWeight, splitProductLabel } from '@/lib/format';
+import { splitProductLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /**
  * Kartu produk seperti kepala formulir kertas DokumenOrder:
- * foto, label "GRKT - 10417 (P175)" (ukuran merah), badge DC & berat, Platform / Min Order.
+ * foto, nama produk "GRKT - 10417 (P175)" (ukuran merah), ID produk, dan Platform.
  */
 const props = withDefaults(
     defineProps<{
         label: string;
+        productId?: number | null;
         photoUrl?: string | null;
-        description?: string | null;
-        weightMin?: number | null;
-        weightMax?: number | null;
-        isDc?: boolean;
-        platformTray?: number | null;
-        minOrder?: number | null;
+        platform?: number | null;
         compact?: boolean;
         class?: string;
     }>(),
     {
+        productId: null,
         photoUrl: null,
-        description: null,
-        weightMin: null,
-        weightMax: null,
-        isDc: false,
-        platformTray: null,
-        minOrder: null,
+        platform: null,
         compact: false,
     },
 );
 
 const parts = computed(() => splitProductLabel(props.label));
-const weight = computed(() => formatWeight(props.weightMin, props.weightMax));
 const photoFailed = ref(false);
 
 watch(
@@ -102,37 +93,14 @@ watch(
                     >{{ parts.size }}</span
                 >
             </p>
-            <p
-                v-if="description && !compact"
-                class="text-sm text-muted-foreground"
-            >
-                {{ description }}
-            </p>
-            <div
-                v-if="isDc || weight"
-                class="flex flex-wrap items-center gap-1.5"
-            >
-                <span
-                    v-if="isDc"
-                    class="inline-flex items-center gap-1 rounded-full bg-orange-600 px-2.5 py-0.5 text-xs font-bold text-white"
-                >
-                    <Zap class="size-3" aria-hidden="true" />
-                    DC
-                </span>
-                <span
-                    v-if="weight"
-                    class="inline-flex items-center rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-bold text-white dark:bg-slate-700"
-                >
-                    {{ weight }}
-                </span>
-            </div>
             <p class="text-xs text-muted-foreground sm:text-sm">
+                <template v-if="productId !== null">
+                    <span class="font-semibold text-foreground">ID :</span>
+                    {{ productId }}
+                    <span class="mx-1.5" aria-hidden="true">·</span>
+                </template>
                 <span class="font-semibold text-foreground">Platform :</span>
-                {{ platformTray ?? '-' }}
-                <span class="ml-3 font-semibold text-foreground"
-                    >Min Order :</span
-                >
-                {{ minOrder ?? '-' }}
+                {{ platform ?? '-' }}
             </p>
         </div>
     </div>

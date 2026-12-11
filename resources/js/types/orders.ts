@@ -1,81 +1,74 @@
-export type OrderStatus = 'A' | 'P' | 'C';
-
-export type ErpStatus = 'queued' | 'delivered' | 'accepted' | 'rejected';
-
 export type Option = {
     value: string;
     label: string;
 };
 
-export type OrderSummary = {
-    ulid: string;
-    number: string;
-    salesman_code: string;
-    product_label: string;
-    trans_date: string;
-    require_date: string;
-    is_urgent: boolean;
-    status: OrderStatus;
-    status_label: string;
-    total_qty: number;
-    erp_status: ErpStatus | null;
-    erp_status_label: string | null;
-    submitted_at: string | null;
-};
+/**
+ * Qty per kadar dengan kunci id kadar ("6", "8", "16", "17"), mengikuti kolom
+ * productorderitem (Carat6K, Carat8K, Carat16K, Carat17K).
+ */
+export type CaratQuantities = Record<string, number>;
 
-export type CatalogProduct = {
-    key: string;
-    label: string;
-    sub_category_code?: string;
-    serial_no?: number;
-    size_code?: string | null;
-    description?: string | null;
-    photo_url: string | null;
-    weight_min: number | null;
-    weight_max: number | null;
-    is_dc: boolean;
-    platform_tray: number | null;
-    min_order: number | null;
-    carat_ids: number[];
-    search_text?: string;
-    is_active: boolean;
-    updated_at?: string | null;
-};
-
-export type OrderDetail = OrderSummary & {
-    version: number;
-    salesman_id: number;
-    note: string | null;
-    catalog_key: string;
-    product: CatalogProduct;
-    created_by: string;
-    updated_by: string | null;
-    updated_at: string | null;
-    approved_by: string | null;
-    approved_at: string | null;
-    cancelled_by: string | null;
-    cancelled_at: string | null;
-    cancel_reason: string | null;
-    erp_reference: string | null;
-    erp_message: string | null;
-    erp_synced_at: string | null;
-};
-
+/** Kolom kadar grid order (urut seperti formulir kertas). */
 export type Carat = {
     id: number;
     code: string;
     color: string;
+    column: string;
+};
+
+/** Satu PO = satu baris productorder + satu baris productorderitem (satu customer). */
+export type OrderSummary = {
+    id: number;
+    number: string;
+    created_at: string;
+    created_by: string;
+    product_id: number;
+    product_label: string;
+    salesman_id: number | null;
+    salesman_code: string;
+    customer_id: number | null;
+    customer_label: string;
+    qty: CaratQuantities;
+    total_qty: number;
+};
+
+export type OrderListItem = OrderSummary & {
+    can_update: boolean;
+};
+
+export type OrderProduct = {
+    id: number;
+    label: string;
+    platform: number | null;
+    photo_url: string | null;
+    is_active: boolean;
+};
+
+export type OrderDetail = OrderSummary & {
+    version: string;
+    is_today: boolean;
+    product: OrderProduct;
+};
+
+/** Kartu produk aktif di katalog perangkat (tabel product). */
+export type CatalogProduct = {
+    id: number;
+    model: number;
+    serial_no: number | null;
+    label: string;
+    platform: number | null;
+    upload_date: string | null;
+    photo_url: string | null;
+    is_active: boolean;
 };
 
 export type GridRow = {
     customer_id: number;
-    customer_code: string;
-    purpose: string;
-    sepuh_id: number | null;
-    sepuh_label: string | null;
-    note: string | null;
-    qty: Record<string, number>;
+    customer_label: string;
+    qty: CaratQuantities;
     total: number;
+    orders: number[];
 };
 
 export type Salesman = {
@@ -91,15 +84,7 @@ export type Customer = {
     salesman_id: number | null;
 };
 
-export type Sepuh = {
-    id: number;
-    code: string | null;
-    label: string;
-};
-
 export type OrderSettings = {
-    require_date_months: number;
-    max_backdate_days: number;
     max_qty_per_cell: number;
     max_lines: number;
     stock_code: string;
@@ -110,7 +95,6 @@ export type ReferenceData = {
     salesmen: Salesman[];
     customers: Customer[];
     carats: Carat[];
-    sepuh: Sepuh[];
     settings: OrderSettings;
     generated_at?: string;
 };
@@ -118,21 +102,14 @@ export type ReferenceData = {
 /** Baris form grid: satu customer (0 = STOK) dengan qty per kadar. */
 export type OrderLine = {
     customer_id: number;
-    sepuh_id: number | null;
-    note: string;
     qty: Record<string, number | null>;
 };
 
 export type OrderPayload = {
     client_key?: string;
     salesman_id?: number | null;
-    catalog_key?: string;
-    trans_date: string;
-    require_date: string;
-    is_urgent: boolean;
-    note: string;
+    product_id: number | null;
     lines: OrderLine[];
-    version?: number;
 };
 
 export type PaginationLink = {
@@ -154,24 +131,8 @@ export type Paginated<T> = {
     next_page_url: string | null;
 };
 
-export type HistoryEntry = {
-    id: number;
-    event: string;
-    user: string;
-    at: string;
-    old: Record<string, unknown> | null;
-    new: Record<string, unknown> | null;
-};
-
-export type AppNotification = {
-    id: string;
-    data: {
-        kind: string;
-        title: string;
-        message: string;
-        url: string;
-        number?: string;
-    };
-    read_at: string | null;
-    created_at: string | null;
+/** Item halaman "PO baru" (MPC/Admin), diturunkan dari productorder. */
+export type NotificationItem = OrderSummary & {
+    is_new: boolean;
+    url: string;
 };

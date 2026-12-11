@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\Orders;
 
 use App\Http\Controllers\Controller;
-use App\Models\PurchaseOrder;
+use App\Models\ProductOrder;
 use App\Support\OrderCarats;
 use App\Support\OrderGrid;
 use App\Support\ProductPhotos;
@@ -17,21 +17,22 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class PurchaseOrderPdfController extends Controller
 {
-    public function __invoke(Request $request, PurchaseOrder $order): Response
+    public function __invoke(Request $request, ProductOrder $order): Response
     {
+        $order->loadMissing(ProductOrder::summaryRelations());
         Gate::authorize('view', $order);
 
-        $order->load(['items', 'creator', 'approver']);
-        $rows = OrderGrid::rows($order->items);
+        $row = OrderGrid::row($order);
 
         return Pdf::loadView('pdf.purchase-order', [
             'order' => $order,
+            'salesmanCode' => $order->item !== null ? $order->item->salesmanLabel() : '-',
             'carats' => OrderCarats::all(),
-            'rows' => $rows,
-            'totals' => OrderGrid::totals($rows),
-            'photo' => ProductPhotos::dataUri($order->product_photo),
+            'rows' => [$row],
+            'totals' => OrderGrid::totals([$row]),
+            'photo' => ProductPhotos::dataUriFor($order->Product),
             'printedAt' => now(),
-            'printedBy' => $request->user()->name,
-        ])->setPaper('a4', 'portrait')->stream($order->number.'.pdf');
+            'printedBy' => $request->user()->SW,
+        ])->setPaper('a4', 'portrait')->stream('PO-'.$order->number().'.pdf');
     }
 }

@@ -5,17 +5,18 @@ import { computed } from 'vue';
 import { Button } from '@/components/ui/button';
 import { index } from '@/routes/notifications';
 
+/** Lonceng "PO baru" untuk MPC/Admin (PO dari pengguna lain sejak terakhir dilihat). */
 const page = usePage();
+const visible = computed(() => page.props.auth.can?.view_recap === true);
 const unread = computed(() => page.props.notifications?.unread ?? 0);
 const label = computed(() =>
-    unread.value > 0
-        ? `Notifikasi, ${unread.value} belum dibaca`
-        : 'Notifikasi',
+    unread.value > 0 ? `PO baru, ${unread.value} belum dilihat` : 'PO baru',
 );
 </script>
 
 <template>
     <Button
+        v-if="visible"
         variant="ghost"
         size="icon"
         class="relative"

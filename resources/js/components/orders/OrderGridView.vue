@@ -5,8 +5,8 @@ import type { Carat, GridRow } from '@/types';
 
 /**
  * Tampilan grid (baca saja) seperti formulir kertas:
- * ADMIN (rowspan) | CUSTOMER | kadar… | WARNA SEPUH | KETERANGAN | TOTAL, baris TOTAL di bawah.
- * Dipakai di detail PO (satu salesman) dan rekap MPC (banyak salesman).
+ * ADMIN (rowspan) | CUSTOMER | 6K | 8K | 16K | 17K | TOTAL, baris TOTAL di bawah.
+ * Dipakai di detail PO (satu baris) dan rekap MPC (banyak salesman & customer).
  */
 const props = defineProps<{
     carats: Carat[];
@@ -38,30 +38,24 @@ const isEmpty = computed(() =>
 
 <template>
     <div class="overflow-x-auto rounded-lg border">
-        <table class="w-full min-w-[720px] border-collapse text-sm">
+        <table class="w-full min-w-[520px] border-collapse text-sm">
             <caption class="sr-only">
                 Rincian jumlah order per salesman, customer, dan kadar
             </caption>
             <thead class="bg-muted/60 text-xs font-semibold uppercase">
                 <tr>
                     <th scope="col" class="w-24 px-3 py-2 text-left">Admin</th>
-                    <th scope="col" class="w-28 px-3 py-2 text-left">
-                        Customer
-                    </th>
+                    <th scope="col" class="px-3 py-2 text-left">Customer</th>
                     <th
                         v-for="carat in carats"
                         :key="carat.id"
                         scope="col"
-                        class="w-14 border-b-4 px-1 py-2 text-center"
+                        class="w-16 border-b-4 px-1 py-2 text-center"
                         :style="{ borderBottomColor: carat.color }"
                     >
                         {{ carat.code }}
                     </th>
-                    <th scope="col" class="w-36 px-2 py-2 text-left">
-                        Warna Sepuh
-                    </th>
-                    <th scope="col" class="px-2 py-2 text-left">Keterangan</th>
-                    <th scope="col" class="w-16 px-2 py-2 text-right">Total</th>
+                    <th scope="col" class="w-20 px-2 py-2 text-right">Total</th>
                 </tr>
             </thead>
             <tbody>
@@ -80,7 +74,7 @@ const isEmpty = computed(() =>
                             {{ group.salesman_code }}
                         </th>
                         <td class="px-3 py-2 font-medium">
-                            {{ row.customer_code }}
+                            {{ row.customer_label }}
                         </td>
                         <td
                             v-for="carat in carats"
@@ -88,10 +82,6 @@ const isEmpty = computed(() =>
                             class="px-1 py-2 text-center tabular-nums"
                         >
                             {{ qty(row, carat.id) ?? '' }}
-                        </td>
-                        <td class="px-2 py-2">{{ row.sepuh_label ?? '' }}</td>
-                        <td class="px-2 py-2 text-muted-foreground">
-                            {{ row.note ?? '' }}
                         </td>
                         <td
                             class="px-2 py-2 text-right font-semibold tabular-nums"
@@ -102,7 +92,7 @@ const isEmpty = computed(() =>
                 </template>
                 <tr v-if="isEmpty">
                     <td
-                        :colspan="carats.length + 5"
+                        :colspan="carats.length + 3"
                         class="px-3 py-6 text-center text-muted-foreground"
                     >
                         Belum ada baris order.
@@ -125,7 +115,6 @@ const isEmpty = computed(() =>
                     >
                         {{ totalFor(carat.id) || '' }}
                     </td>
-                    <td colspan="2"></td>
                     <td class="px-2 py-2 text-right tabular-nums">
                         {{ formatNumber(total) }}
                     </td>

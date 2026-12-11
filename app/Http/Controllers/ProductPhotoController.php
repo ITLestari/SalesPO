@@ -7,7 +7,7 @@ use Illuminate\Filesystem\FilesystemAdapter;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Menyajikan foto produk dari disk privat untuk pengguna yang login.
+ * Menyajikan foto produk ({product.ID}.{ext}) dari disk privat untuk pengguna yang login.
  */
 class ProductPhotoController extends Controller
 {

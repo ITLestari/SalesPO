@@ -23,7 +23,9 @@ return [
     |
     */
 
-    'driver' => env('SESSION_DRIVER', 'database'),
+    // SalesPO: "file" (storage/framework/sessions). Driver "database" butuh tabel sessions yang tidak
+    // ada di database pengguna (ADR-0007).
+    'driver' => env('SESSION_DRIVER', 'file'),
 
     /*
     |--------------------------------------------------------------------------

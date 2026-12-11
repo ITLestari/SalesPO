@@ -2,18 +2,14 @@
 
 namespace App\Providers;
 
-use App\Actions\Fortify\ResetUserPassword;
 use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
-use Laravel\Fortify\Features;
 use Laravel\Fortify\Fortify;
 
 class FortifyServiceProvider extends ServiceProvider
@@ -32,73 +28,59 @@ class FortifyServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureAuthentication();
-        $this->configureActions();
         $this->configureViews();
         $this->configureRateLimiting();
     }
 
     /**
-     * Login dengan username. Akun nonaktif ditolak setelah kata sandi terbukti benar
-     * (pesan generik bila salah agar tidak membocorkan keberadaan akun).
+     * Login dengan user.SW + kata sandi teks biasa (ADR-0007). Pengguna tanpa peran SalesPO
+     * (permission.Type bukan kode Sales/MPC/Admin) ditolak setelah kata sandi terbukti benar;
+     * bila salah, pesannya generik agar tidak membocorkan keberadaan akun.
      */
     private function configureAuthentication(): void
     {
         Fortify::authenticateUsing(function (Request $request): ?User {
-            $username = Str::lower(trim((string) $request->input(Fortify::username())));
+            $username = trim((string) $request->input(Fortify::username()));
             $password = (string) $request->input('password');
 
-            $user = User::query()->where('username', $username)->first();
-
-            if ($user === null) {
-                // Samakan waktu respons dengan akun yang ada (mitigasi user enumeration).
-                Hash::check($password, '$2y$12$K2.0uogtsMdqzpH52b7kQOFVtxiXO8cnkT9ufyzmu5LUDtD9sGR72');
-
+            if ($username === '' || mb_strlen($username) > 10 || $password === '' || mb_strlen($password) > 255) {
                 return null;
             }
 
-            if (! Hash::check($password, $user->password)) {
+            $user = User::query()->with('permissionRecord')->where('SW', $username)->first();
+
+            // Pesan sama untuk username tidak dikenal dan kata sandi salah (mitigasi user enumeration).
+            if ($user === null || ! $user->passwordMatches($password)) {
                 return null;
             }
 
-            if (! $user->is_active) {
+            if (! $user->hasAccess()) {
                 throw ValidationException::withMessages([
-                    Fortify::username() => 'Akun Anda dinonaktifkan. Hubungi admin.',
+                    Fortify::username() => 'Akun Anda tidak memiliki akses ke SalesPO. Hubungi admin.',
                 ]);
             }
 
+            // Tabel user tidak punya kolom remember token: abaikan "Ingat saya" agar tidak ada
+            // cookie remember yang tidak dapat dipakai (Fortify membaca nilai ini setelah callback).
+            $request->merge(['remember' => false]);
+
             return $user;
         });
+
+        Fortify::confirmPasswordsUsing(
+            fn (User $user, ?string $password): bool => $user->passwordMatches((string) $password),
+        );
     }
 
     /**
-     * Configure Fortify actions. Registrasi publik dimatikan (ADR-0004).
-     */
-    private function configureActions(): void
-    {
-        Fortify::resetUserPasswordsUsing(ResetUserPassword::class);
-    }
-
-    /**
-     * Configure Fortify views.
+     * Configure Fortify views. Registrasi, reset kata sandi, 2FA, dan passkey tidak dipakai
+     * (tabel user tidak punya kolomnya; ADR-0007).
      */
     private function configureViews(): void
     {
         Fortify::loginView(fn (Request $request) => Inertia::render('auth/Login', [
-            'canResetPassword' => Features::enabled(Features::resetPasswords()),
             'status' => $request->session()->get('status'),
         ]));
-
-        Fortify::resetPasswordView(fn (Request $request) => Inertia::render('auth/ResetPassword', [
-            'email' => $request->email,
-            'token' => $request->route('token'),
-            'passwordRules' => Password::defaults()->toPasswordRulesString(),
-        ]));
-
-        Fortify::requestPasswordResetLinkView(fn (Request $request) => Inertia::render('auth/ForgotPassword', [
-            'status' => $request->session()->get('status'),
-        ]));
-
-        Fortify::twoFactorChallengeView(fn () => Inertia::render('auth/TwoFactorChallenge'));
 
         Fortify::confirmPasswordView(fn () => Inertia::render('auth/ConfirmPassword'));
     }
@@ -108,10 +90,6 @@ class FortifyServiceProvider extends ServiceProvider
      */
     private function configureRateLimiting(): void
     {
-        RateLimiter::for('two-factor', function (Request $request) {
-            return Limit::perMinute(5)->by($request->session()->get('login.id'));
-        });
-
         RateLimiter::for('login', function (Request $request) {
             $throttleKey = Str::transliterate(Str::lower((string) $request->input(Fortify::username())).'|'.$request->ip());
 
@@ -120,12 +98,6 @@ class FortifyServiceProvider extends ServiceProvider
                 // Batas per IP untuk percobaan ke banyak username (credential stuffing).
                 Limit::perMinute(30)->by('login-ip|'.$request->ip()),
             ];
-        });
-
-        RateLimiter::for('passkeys', function (Request $request) {
-            return Limit::perMinute(10)->by(
-                ($request->input('credential.id') ?: $request->session()->getId()).'|'.$request->ip(),
-            );
         });
     }
 }

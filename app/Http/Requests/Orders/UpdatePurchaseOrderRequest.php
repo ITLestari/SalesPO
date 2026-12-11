@@ -6,6 +6,10 @@ use Illuminate\Auth\Access\Response;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
 
+/**
+ * Ubah PO: hanya qty per kadar. Produk, salesman, dan customer tetap.
+ * `version` = hash isi PO saat halaman dibuka (optimistic lock, 409 bila sudah berubah).
+ */
 class UpdatePurchaseOrderRequest extends FormRequest
 {
     use OrderFormRules;
@@ -21,8 +25,8 @@ class UpdatePurchaseOrderRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'version' => ['required', 'integer', 'min:1'],
-            ...$this->orderRules(),
+            'version' => ['required', 'string', 'size:16', 'regex:/^[0-9a-f]+$/'],
+            ...$this->quantityRules('qty'),
         ];
     }
 }

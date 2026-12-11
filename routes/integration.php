@@ -17,14 +17,11 @@ use Illuminate\Support\Facades\Route;
 Route::get('ping', [IntegrationController::class, 'ping'])->name('ping');
 
 Route::put('master/product-photos/{file}', [IntegrationController::class, 'storePhoto'])
-    ->where('file', '[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(jpg|jpeg|png|webp|JPG|JPEG|PNG|WEBP)')
+    ->where('file', '[1-9][0-9]{0,9}\.(jpg|jpeg|png|webp|JPG|JPEG|PNG|WEBP)')
     ->name('master.photos.store');
 
 Route::put('master/{entity}', [IntegrationController::class, 'upsertMaster'])
     ->whereIn('entity', MasterEntities::names())
     ->name('master.upsert');
 
-Route::get('orders/outbox', [IntegrationController::class, 'pullOutbox'])->name('outbox.index');
-Route::post('orders/outbox/{event}/ack', [IntegrationController::class, 'acknowledge'])
-    ->whereUlid('event')
-    ->name('outbox.ack');
+Route::get('orders', [IntegrationController::class, 'orders'])->name('orders.index');

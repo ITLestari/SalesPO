@@ -1,9 +1,12 @@
 import type { Carat, Customer, OrderLine } from '@/types';
 
 /**
- * Logika form grid PO (customer × kadar) yang dipakai halaman Buat & Ubah PO.
+ * Logika form grid PO (customer × kadar) yang dipakai halaman Buat PO.
  * Baris disimpan sebagai map per customer_id (0 = STOK) agar urutan tampilan
  * mengikuti daftar customer salesman, seperti formulir kertas.
+ *
+ * Setiap baris customer dengan qty > 0 disimpan server sebagai satu PO
+ * (productorder + productorderitem).
  */
 
 export const STOCK_CUSTOMER_ID = 0;
@@ -12,8 +15,6 @@ export type LineMap = Record<string, OrderLine>;
 
 export type RowErrors = {
     row?: string;
-    sepuh?: string;
-    note?: string;
     qty: Record<string, string>;
 };
 
@@ -31,7 +32,7 @@ export type GridRowDef = {
 };
 
 export function emptyLine(customerId: number): OrderLine {
-    return { customer_id: customerId, sepuh_id: null, note: '', qty: {} };
+    return { customer_id: customerId, qty: {} };
 }
 
 export function lineTotal(line: OrderLine | undefined): number {
@@ -49,14 +50,7 @@ export function hasQty(line: OrderLine | undefined): boolean {
     return lineTotal(line) > 0;
 }
 
-export function hasContent(line: OrderLine | undefined): boolean {
-    return (
-        line !== undefined &&
-        (hasQty(line) || line.sepuh_id !== null || line.note.trim() !== '')
-    );
-}
-
-/** Baris grid: customer milik salesman (urut kode) lalu baris STOK di akhir. */
+/** Baris grid: customer milik salesman (urut nama) lalu baris STOK di akhir. */
 export function gridRows(
     customers: Customer[],
     salesmanId: number | null,
@@ -94,34 +88,20 @@ function cleanLine(line: OrderLine): OrderLine {
         }
     }
 
-    return {
-        customer_id: line.customer_id,
-        sepuh_id: line.sepuh_id,
-        note: line.note.trim(),
-        qty,
-    };
+    return { customer_id: line.customer_id, qty };
 }
 
-/**
- * Ubah map baris menjadi array payload.
- * - onlyWithQty: untuk dikirim ke server (baris tanpa qty dibuang).
- * - tanpa opsi: untuk autosave draf (catatan/sepuh tanpa qty tetap disimpan).
- */
+/** Ubah map baris menjadi array payload: hanya baris dengan qty, urut seperti grid. */
 export function toPayloadLines(
     lines: LineMap,
     order: GridRowDef[],
-    options: { onlyWithQty?: boolean } = {},
 ): OrderLine[] {
     const result: OrderLine[] = [];
 
     for (const row of order) {
         const line = lines[String(row.customerId)];
 
-        if (line === undefined) {
-            continue;
-        }
-
-        if (options.onlyWithQty ? hasQty(line) : hasContent(line)) {
+        if (line !== undefined && hasQty(line)) {
             result.push(cleanLine(line));
         }
     }
@@ -135,8 +115,6 @@ export function fromPayloadLines(lines: OrderLine[]): LineMap {
     for (const line of lines) {
         map[String(line.customer_id)] = {
             customer_id: line.customer_id,
-            sepuh_id: line.sepuh_id ?? null,
-            note: line.note ?? '',
             qty: { ...line.qty },
         };
     }
@@ -225,26 +203,12 @@ export function mapServerErrors(
             continue;
         }
 
-        const rowKey = String(customerId);
-        const row = (result.rows[rowKey] ??= { qty: {} });
+        const row = (result.rows[String(customerId)] ??= { qty: {} });
 
-        switch (match[3]) {
-            case 'qty':
-                if (match[4] !== undefined) {
-                    row.qty[match[4]] = message;
-                } else {
-                    row.row = message;
-                }
-
-                break;
-            case 'sepuh_id':
-                row.sepuh = message;
-                break;
-            case 'note':
-                row.note = message;
-                break;
-            default:
-                row.row = message;
+        if (match[3] === 'qty' && match[4] !== undefined) {
+            row.qty[match[4]] = message;
+        } else {
+            row.row = message;
         }
     }
 

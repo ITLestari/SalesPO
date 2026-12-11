@@ -3,21 +3,18 @@
 namespace Database\Factories;
 
 use App\Enums\UserRole;
+use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 
 /**
+ * Akun tabel `user` (ID, SW, Password teks biasa, Permission). Baris permission yang
+ * dibutuhkan dibuat otomatis (Module "SalesPO", Type sesuai peran).
+ *
  * @extends Factory<User>
  */
 class UserFactory extends Factory
 {
-    /**
-     * The current password being used by the factory.
-     */
-    protected static ?string $password;
-
     /**
      * Define the model's default state.
      *
@@ -26,53 +23,59 @@ class UserFactory extends Factory
     public function definition(): array
     {
         return [
-            'name' => fake()->name(),
-            'username' => Str::lower(fake()->unique()->bothify('user.####??')),
-            'email' => fake()->unique()->safeEmail(),
-            'email_verified_at' => now(),
-            'password' => static::$password ??= Hash::make('password'),
-            'role' => UserRole::Sales,
-            'employee_id' => null,
-            'is_active' => true,
-            'remember_token' => Str::random(10),
-            'two_factor_secret' => null,
-            'two_factor_recovery_codes' => null,
-            'two_factor_confirmed_at' => null,
+            'ID' => fn (): int => self::nextId(),
+            'SW' => strtoupper(fake()->unique()->lexify('????????')),
+            'Password' => 'password',
+            'Permission' => fn (): int => self::permissionId(UserRole::Sales->permissionType()),
         ];
     }
 
-    public function sales(?int $employeeId = null): static
+    public function sales(): static
     {
-        return $this->state(fn (array $attributes) => [
-            'role' => UserRole::Sales,
-            'employee_id' => $employeeId,
-        ]);
+        return $this->state(fn (array $attributes) => ['Permission' => self::permissionId(UserRole::Sales->permissionType())]);
     }
 
     public function mpc(): static
     {
-        return $this->state(fn (array $attributes) => ['role' => UserRole::Mpc]);
+        return $this->state(fn (array $attributes) => ['Permission' => self::permissionId(UserRole::Mpc->permissionType())]);
     }
 
     public function admin(): static
     {
-        return $this->state(fn (array $attributes) => ['role' => UserRole::Admin]);
-    }
-
-    public function inactive(): static
-    {
-        return $this->state(fn (array $attributes) => ['is_active' => false]);
+        return $this->state(fn (array $attributes) => ['Permission' => self::permissionId(UserRole::Admin->permissionType())]);
     }
 
     /**
-     * Indicate that the model has two-factor authentication configured.
+     * Akun dengan permission yang tidak memberi peran SalesPO.
      */
-    public function withTwoFactor(): static
+    public function withoutAccess(): static
     {
-        return $this->state(fn (array $attributes) => [
-            'two_factor_secret' => encrypt('secret'),
-            'two_factor_recovery_codes' => encrypt(json_encode(['recovery-code-1'])),
-            'two_factor_confirmed_at' => now(),
-        ]);
+        return $this->state(fn (array $attributes) => ['Permission' => self::permissionId('X', 'Lain')]);
+    }
+
+    /**
+     * ID terakhir yang dibagikan factory. count(n)->create() membuat semua model sebelum
+     * menyimpannya, sehingga MAX(ID) + 1 saja akan menghasilkan ID yang sama.
+     */
+    private static int $lastId = 0;
+
+    private static function nextId(): int
+    {
+        return self::$lastId = max(self::$lastId, User::nextId() - 1) + 1;
+    }
+
+    public static function permissionId(string $type, string $module = 'SalesPO'): int
+    {
+        $permission = Permission::query()->where('Type', $type)->where('Module', $module)->first();
+
+        if ($permission === null) {
+            $permission = Permission::query()->create([
+                'ID' => (int) Permission::query()->max('ID') + 1,
+                'Module' => $module,
+                'Type' => $type,
+            ]);
+        }
+
+        return $permission->ID;
     }
 }

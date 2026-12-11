@@ -3,18 +3,19 @@
 namespace App\Http\Controllers\Data;
 
 use App\Http\Controllers\Controller;
-use App\Models\CatalogItem;
+use App\Models\Product;
+use App\Support\Catalog;
+use App\Support\ProductPhotos;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 
 /**
- * Sinkronisasi delta katalog ke perangkat dengan kursor (updated_at, id).
+ * Sinkronisasi katalog produk aktif ke perangkat (IndexedDB) per halaman.
  *
- * - Tanpa kursor: unduhan awal, hanya kartu aktif.
- * - Dengan kursor: semua perubahan sejak kursor, termasuk kartu nonaktif (tombstone → dihapus di perangkat).
- * - Baris yang berubah < sync_margin_seconds terakhir ditahan agar kursor tidak melompati
- *   transaksi yang belum commit.
+ * Tabel product tidak punya updated_at, sehingga kursor = versi katalog + ID terakhir:
+ * - tanpa kursor: unduhan penuh dari awal (`full: true`);
+ * - kursor dengan versi yang sama: lanjutkan halaman berikutnya (kosong bila sudah lengkap);
+ * - kursor dengan versi berbeda: 422, perangkat mengulang unduhan penuh.
  */
 class CatalogSyncController extends Controller
 {
@@ -26,58 +27,41 @@ class CatalogSyncController extends Controller
         ]);
 
         $limit = (int) ($validated['limit'] ?? config('salespo.catalog.page_size', 500));
-        $cursor = $this->decode($validated['cursor'] ?? null);
-        $cutoff = now()->subSeconds((int) config('salespo.catalog.sync_margin_seconds', 5));
+        $version = Catalog::version();
+        $lastId = 0;
 
-        $items = CatalogItem::query()
-            ->where('updated_at', '<', $cutoff)
-            ->when($cursor === null, fn ($query) => $query->where('is_active', true))
-            ->when($cursor !== null, function ($query) use ($cursor): void {
-                $query->where(function ($query) use ($cursor): void {
-                    $query->where('updated_at', '>', $cursor[0])
-                        ->orWhere(fn ($query) => $query->where('updated_at', $cursor[0])->where('id', '>', $cursor[1]));
-                });
-            })
-            ->orderBy('updated_at')
-            ->orderBy('id')
+        if (($validated['cursor'] ?? '') !== '') {
+            $cursor = Catalog::decodeCursor((string) $validated['cursor']);
+
+            if ($cursor === null) {
+                abort(422, 'Kursor sinkronisasi tidak valid. Sinkronkan ulang katalog dari awal.');
+            }
+
+            if ($cursor[0] !== $version) {
+                abort(422, 'Katalog produk berubah. Sinkronkan ulang katalog dari awal.');
+            }
+
+            $lastId = $cursor[1];
+        }
+
+        $products = Product::query()
+            ->active()
+            ->where('ID', '>', $lastId)
+            ->orderBy('ID')
             ->limit($limit + 1)
             ->get();
 
-        $hasMore = $items->count() > $limit;
-        $items = $items->take($limit);
-        $last = $items->last();
+        $hasMore = $products->count() > $limit;
+        $products = $products->take($limit);
+        $last = $products->last();
 
         return response()->json([
-            'data' => $items->map(fn (CatalogItem $item): array => $item->toCatalogArray())->values(),
-            'next_cursor' => $last !== null && $last->updated_at !== null
-                ? $this->encode($last->updated_at, $last->id)
-                : ($validated['cursor'] ?? null),
+            'data' => $products->map(fn (Product $product): array => $product->toCatalogArray(ProductPhotos::urlFor($product->ID)))->values(),
+            'next_cursor' => Catalog::encodeCursor($version, $last !== null ? $last->ID : $lastId),
             'has_more' => $hasMore,
-            'full' => $cursor === null,
+            'full' => $lastId === 0 && ($validated['cursor'] ?? '') === '',
+            'version' => $version,
             'server_time' => now()->toIso8601String(),
         ])->setPrivate();
-    }
-
-    private function encode(Carbon|\DateTimeInterface $at, int $id): string
-    {
-        return rtrim(strtr(base64_encode($at->format('Y-m-d H:i:s').'|'.$id), '+/', '-_'), '=');
-    }
-
-    /**
-     * @return array{0: string, 1: int}|null
-     */
-    private function decode(?string $cursor): ?array
-    {
-        if ($cursor === null || $cursor === '') {
-            return null;
-        }
-
-        $decoded = base64_decode(strtr($cursor, '-_', '+/'), true);
-
-        if ($decoded === false || preg_match('/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/', $decoded, $matches) !== 1) {
-            abort(422, 'Kursor sinkronisasi tidak valid. Sinkronkan ulang katalog dari awal.');
-        }
-
-        return [$matches[1], (int) $matches[2]];
     }
 }

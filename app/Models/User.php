@@ -3,125 +3,145 @@
 namespace App\Models;
 
 use App\Enums\UserRole;
-use App\Models\Erp\Employee;
 use Database\Factories\UserFactory;
-use Illuminate\Database\Eloquent\Attributes\Fillable;
-use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Concerns\HasUlids;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
-use Illuminate\Notifications\Notifiable;
-use Illuminate\Support\Carbon;
-use Laravel\Fortify\Contracts\PasskeyUser;
-use Laravel\Fortify\PasskeyAuthenticatable;
-use Laravel\Fortify\TwoFactorAuthenticatable;
 
 /**
- * @property int $id
- * @property string $ulid
- * @property string $name
- * @property string $username
- * @property string|null $email
- * @property Carbon|null $email_verified_at
- * @property string $password
- * @property UserRole $role
- * @property int|null $employee_id
- * @property bool $is_active
- * @property Carbon|null $last_login_at
- * @property string|null $two_factor_secret
- * @property string|null $two_factor_recovery_codes
- * @property Carbon|null $two_factor_confirmed_at
- * @property string|null $remember_token
- * @property Carbon|null $created_at
- * @property Carbon|null $updated_at
+ * Tabel `user` milik pengguna: ID, SW (username), Password (teks biasa, varchar 20), Permission.
+ *
+ * - ID tidak auto-increment: diisi admin atau MAX(ID) + 1.
+ * - Peran diturunkan dari permission.Type (Permission::role()); tanpa peran = tanpa akses.
+ * - Tidak ada kolom remember token, 2FA, email, nama, atau status aktif (ADR-0007).
+ *
+ * Nama relasi sengaja berbeda dari nama kolom (bukan `permission()`), karena nama method PHP
+ * tidak membedakan huruf besar/kecil sehingga dapat tertukar dengan kolom `Permission`.
+ *
+ * @property int $ID
+ * @property string $SW
+ * @property string $Password
+ * @property int $Permission
+ * @property-read string $username
+ * @property-read Permission|null $permissionRecord
  */
-#[Fillable(['name', 'username', 'email', 'password', 'role', 'employee_id', 'is_active'])]
-#[Hidden(['id', 'password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
-class User extends Authenticatable implements PasskeyUser
+class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, HasUlids, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
+    use HasFactory;
+
+    protected $table = 'user';
+
+    protected $primaryKey = 'ID';
+
+    public $incrementing = false;
+
+    protected $keyType = 'int';
+
+    public $timestamps = false;
 
     /**
-     * Get the attributes that should be cast.
-     *
+     * Kolom kata sandi (dipakai Authenticatable::getAuthPassword()).
+     */
+    protected $authPasswordName = 'Password';
+
+    /**
+     * Tidak ada kolom remember token: fitur "Ingat saya" dimatikan.
+     */
+    protected $rememberTokenName = '';
+
+    /**
+     * @var list<string>
+     */
+    protected $fillable = ['ID', 'SW', 'Password', 'Permission'];
+
+    /**
+     * @var list<string>
+     */
+    protected $hidden = ['Password'];
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
-            'password' => 'hashed',
-            'role' => UserRole::class,
-            'is_active' => 'boolean',
-            'last_login_at' => 'datetime',
-            'two_factor_confirmed_at' => 'datetime',
+            'ID' => 'integer',
+            'Permission' => 'integer',
         ];
     }
 
     /**
-     * ULID hanya untuk kolom publik `ulid`; primary key tetap auto-increment.
+     * Alias `username` (= SW) untuk Fortify dan tampilan.
      *
-     * @return list<string>
+     * @return Attribute<string, never>
      */
-    public function uniqueIds(): array
+    protected function username(): Attribute
     {
-        return ['ulid'];
-    }
-
-    public function getRouteKeyName(): string
-    {
-        return 'ulid';
+        return Attribute::get(fn (): string => (string) $this->SW);
     }
 
     /**
-     * @return BelongsTo<Employee, $this>
+     * @return BelongsTo<Permission, $this>
      */
-    public function employee(): BelongsTo
+    public function permissionRecord(): BelongsTo
     {
-        return $this->belongsTo(Employee::class, 'employee_id', 'ID');
+        return $this->belongsTo(Permission::class, 'Permission', 'ID');
+    }
+
+    public function role(): ?UserRole
+    {
+        return $this->permissionRecord?->role();
+    }
+
+    public function hasAccess(): bool
+    {
+        return $this->role() !== null;
     }
 
     public function hasRole(UserRole ...$roles): bool
     {
-        return in_array($this->role, $roles, true);
+        return in_array($this->role(), $roles, true);
     }
 
     public function isAdmin(): bool
     {
-        return $this->role === UserRole::Admin;
+        return $this->role() === UserRole::Admin;
+    }
+
+    public function isSales(): bool
+    {
+        return $this->role() === UserRole::Sales;
     }
 
     public function canManageAllOrders(): bool
     {
-        return $this->role->canManageAllOrders();
+        return $this->role()?->canManageAllOrders() ?? false;
     }
 
-    public function requiresTwoFactor(): bool
+    /**
+     * Kata sandi teks biasa dibandingkan dengan waktu konstan (tanpa hash, ADR-0007).
+     */
+    public function passwordMatches(string $password): bool
     {
-        return $this->role->requiresTwoFactor();
-    }
-
-    public function hasConfirmedTwoFactor(): bool
-    {
-        return $this->two_factor_secret !== null && $this->two_factor_confirmed_at !== null;
+        return $password !== '' && hash_equals((string) $this->Password, $password);
     }
 
     /**
      * @param  Builder<User>  $query
      */
-    public function scopeActive(Builder $query): void
+    public function scopeWithRole(Builder $query, UserRole ...$roles): void
     {
-        $query->where('is_active', true);
+        $query->whereHas('permissionRecord', fn (Builder $permission) => $permission->granting(...$roles));
     }
 
     /**
-     * @param  Builder<User>  $query
+     * ID baru = MAX(ID) + 1 (tabel tidak auto-increment).
      */
-    public function scopeApprovers(Builder $query): void
+    public static function nextId(): int
     {
-        $query->whereIn('role', [UserRole::Mpc->value, UserRole::Admin->value]);
+        return (int) static::query()->max('ID') + 1;
     }
 }

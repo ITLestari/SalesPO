@@ -4,10 +4,8 @@ import { watchDebounced } from '@vueuse/core';
 import { FileDown, LayoutList, Search } from '@lucide/vue';
 import { nextTick, reactive } from 'vue';
 import EmptyState from '@/components/EmptyState.vue';
-import NativeSelect from '@/components/NativeSelect.vue';
 import OrderGridView from '@/components/orders/OrderGridView.vue';
 import ProductCard from '@/components/orders/ProductCard.vue';
-import StatusBadge from '@/components/orders/StatusBadge.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import Pagination from '@/components/Pagination.vue';
 import { Button } from '@/components/ui/button';
@@ -18,54 +16,48 @@ import { formatDate, formatNumber, splitProductLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { show } from '@/routes/orders';
 import { index, pdf } from '@/routes/recap';
-import type { Carat, GridRow, Option, OrderStatus, Paginated } from '@/types';
+import type { Carat, GridRow, Paginated } from '@/types';
 
 type Filters = {
     q: string;
     from: string;
     to: string;
-    status: string;
     product: string;
 };
 
 type Sheet = {
-    key: string;
-    label: string;
-    photo_url: string | null;
-    weight_min: number | null;
-    weight_max: number | null;
-    is_dc: boolean;
-    platform_tray: number | null;
-    min_order: number | null;
+    product: {
+        id: number;
+        label: string;
+        platform: number | null;
+        photo_url: string | null;
+    };
     carats: Carat[];
     groups: Array<{
         salesman_id: number;
         salesman_code: string;
-        orders: string[];
         rows: GridRow[];
         total: number;
     }>;
     totals: Record<string, number> | number[];
     total: number;
     orders: Array<{
-        ulid: string;
+        id: number;
         number: string;
         salesman_code: string;
-        status: OrderStatus;
-        status_label: string;
+        customer_label: string;
     }>;
 };
 
 const props = defineProps<{
     filters: Filters;
     products: Paginated<{
-        key: string;
+        product_id: number;
         label: string;
         orders_count: number;
         total_qty: number;
     }>;
     selected: Sheet | null;
-    statuses: Option[];
 }>();
 
 defineOptions({
@@ -97,8 +89,8 @@ function apply(): void {
     });
 }
 
-function select(key: string): void {
-    filters.product = key;
+function select(productId: number): void {
+    filters.product = String(productId);
     router.get(index.url(), query(), {
         preserveState: true,
         preserveScroll: true,
@@ -124,11 +116,11 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
     <div class="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 md:p-6">
         <PageHeader
             title="Rekap per produk"
-            description="Gabungan PO semua salesman per kartu produk — seperti lembar formulir order untuk MPC."
+            description="Gabungan PO semua salesman per produk — seperti lembar formulir order untuk diproses MPC di ERP."
         />
 
         <form
-            class="grid gap-3 rounded-xl border p-3 sm:grid-cols-2 lg:grid-cols-5"
+            class="grid gap-3 rounded-xl border p-3 sm:grid-cols-2 lg:grid-cols-4"
             role="search"
             aria-label="Filter rekap"
             @submit.prevent="apply"
@@ -163,12 +155,6 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     @change="apply"
                 />
             </div>
-            <NativeSelect
-                v-model="filters.status"
-                :options="statuses"
-                aria-label="Status PO"
-                @change="apply"
-            />
         </form>
 
         <div class="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
@@ -180,21 +166,27 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     v-if="products.data.length === 0"
                     :icon="LayoutList"
                     title="Tidak ada PO"
-                    description="Tidak ada PO Aktif/Posting pada periode ini."
+                    description="Tidak ada PO pada periode ini."
                 />
                 <ul v-else class="divide-y rounded-xl border">
-                    <li v-for="product in products.data" :key="product.key">
+                    <li
+                        v-for="product in products.data"
+                        :key="product.product_id"
+                    >
                         <button
                             type="button"
                             :class="
                                 cn(
                                     'flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40',
-                                    filters.product === product.key &&
+                                    filters.product ===
+                                        String(product.product_id) &&
                                         'bg-muted font-medium',
                                 )
                             "
-                            :aria-pressed="filters.product === product.key"
-                            @click="select(product.key)"
+                            :aria-pressed="
+                                filters.product === String(product.product_id)
+                            "
+                            @click="select(product.product_id)"
                         >
                             <span class="min-w-0">
                                 <span class="block truncate text-sm">
@@ -208,7 +200,8 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                                     >
                                 </span>
                                 <span class="text-xs text-muted-foreground"
-                                    >{{ product.orders_count }} PO</span
+                                    >ID {{ product.product_id }} ·
+                                    {{ product.orders_count }} PO</span
                                 >
                             </span>
                             <span class="text-sm font-semibold tabular-nums">{{
@@ -254,13 +247,10 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                     <Card>
                         <CardContent>
                             <ProductCard
-                                :label="selected.label"
-                                :photo-url="selected.photo_url"
-                                :weight-min="selected.weight_min"
-                                :weight-max="selected.weight_max"
-                                :is-dc="selected.is_dc"
-                                :platform-tray="selected.platform_tray"
-                                :min-order="selected.min_order"
+                                :label="selected.product.label"
+                                :product-id="selected.product.id"
+                                :photo-url="selected.product.photo_url"
+                                :platform="selected.product.platform"
                             />
                         </CardContent>
                     </Card>
@@ -279,22 +269,19 @@ watchDebounced(() => filters.q, apply, { debounce: 400 });
                         <ul class="flex flex-wrap gap-2">
                             <li
                                 v-for="order in selected.orders"
-                                :key="order.ulid"
+                                :key="order.id"
                             >
                                 <Link
-                                    :href="show(order.ulid)"
+                                    :href="show(order.id)"
                                     class="inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs hover:bg-muted/40"
                                 >
-                                    <span class="font-medium">{{
-                                        order.number
-                                    }}</span>
-                                    <span class="text-muted-foreground">{{
-                                        order.salesman_code
-                                    }}</span>
-                                    <StatusBadge
-                                        :status="order.status"
-                                        :label="order.status_label"
-                                    />
+                                    <span class="font-medium tabular-nums"
+                                        >PO {{ order.number }}</span
+                                    >
+                                    <span class="text-muted-foreground"
+                                        >{{ order.salesman_code }} ·
+                                        {{ order.customer_label }}</span
+                                    >
                                 </Link>
                             </li>
                         </ul>

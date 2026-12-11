@@ -1,5 +1,5 @@
 /**
- * Format tampilan berbahasa Indonesia (tanggal, angka, berat).
+ * Format tampilan berbahasa Indonesia (tanggal, angka).
  * Tanggal "YYYY-MM-DD" diperlakukan sebagai tanggal lokal (tanpa geser zona waktu).
  */
 
@@ -18,11 +18,6 @@ const dateTimeFormatter = new Intl.DateTimeFormat('id-ID', {
 });
 
 const numberFormatter = new Intl.NumberFormat('id-ID');
-
-const weightFormatter = new Intl.NumberFormat('id-ID', {
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
-});
 
 const relativeFormatter = new Intl.RelativeTimeFormat('id-ID', {
     numeric: 'auto',
@@ -76,21 +71,6 @@ export function formatNumber(value?: number | null): string {
         : numberFormatter.format(value);
 }
 
-export function formatWeight(
-    min?: number | null,
-    max?: number | null,
-): string | null {
-    if (min === null || min === undefined) {
-        return null;
-    }
-
-    if (max === null || max === undefined || max === min) {
-        return `${weightFormatter.format(min)} GR`;
-    }
-
-    return `${weightFormatter.format(min)} – ${weightFormatter.format(max)} GR`;
-}
-
 export function formatRelative(value?: string | number | Date | null): string {
     if (value === null || value === undefined || value === '') {
         return '-';
@@ -134,29 +114,6 @@ export function toIsoDate(date: Date): string {
 
 export function todayIso(): string {
     return toIsoDate(new Date());
-}
-
-export function addDaysIso(iso: string, days: number): string {
-    const date = toDate(iso);
-    date.setDate(date.getDate() + days);
-
-    return toIsoDate(date);
-}
-
-/** Tambah N bulan; tanggal 31 dipotong ke akhir bulan tujuan (selaras Carbon addMonthNoOverflow). */
-export function addMonthsIso(iso: string, months: number): string {
-    const date = toDate(iso);
-    const day = date.getDate();
-    date.setDate(1);
-    date.setMonth(date.getMonth() + months);
-    const lastDay = new Date(
-        date.getFullYear(),
-        date.getMonth() + 1,
-        0,
-    ).getDate();
-    date.setDate(Math.min(day, lastDay));
-
-    return toIsoDate(date);
 }
 
 /** Pisahkan label produk "GRKT - 10417 (P175)" menjadi bagian utama & ukuran (ukuran tampil merah). */

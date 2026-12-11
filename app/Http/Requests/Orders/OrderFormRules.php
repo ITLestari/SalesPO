@@ -2,32 +2,25 @@
 
 namespace App\Http\Requests\Orders;
 
+use App\Support\OrderCarats;
+
 /**
- * Aturan bersama form PO (grid customer × kadar).
+ * Aturan bersama form PO (grid customer × kadar 6K/8K/16K/17K).
  */
 trait OrderFormRules
 {
     /**
+     * Aturan qty satu baris: kunci = kadar (6, 8, 16, 17).
+     *
      * @return array<string, mixed>
      */
-    protected function orderRules(): array
+    protected function quantityRules(string $prefix): array
     {
         $maxQty = (int) config('salespo.order.max_qty_per_cell', 9999);
-        $backdate = (int) config('salespo.order.max_backdate_days', 30);
 
         return [
-            // Toleransi +1 hari untuk pengguna di zona WITA/WIT (server memakai WIB).
-            'trans_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.today()->subDays($backdate)->toDateString(), 'before_or_equal:'.today()->addDay()->toDateString()],
-            'require_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:trans_date', 'before_or_equal:'.today()->addYear()->toDateString()],
-            'is_urgent' => ['sometimes', 'boolean'],
-            'note' => ['nullable', 'string', 'max:255'],
-            'lines' => ['required', 'array', 'min:1', 'max:'.(int) config('salespo.order.max_lines', 200)],
-            'lines.*' => ['required', 'array:customer_id,sepuh_id,note,qty'],
-            'lines.*.customer_id' => ['required', 'integer', 'min:0', 'distinct'],
-            'lines.*.sepuh_id' => ['nullable', 'integer', 'min:1'],
-            'lines.*.note' => ['nullable', 'string', 'max:150'],
-            'lines.*.qty' => ['required', 'array'],
-            'lines.*.qty.*' => ['nullable', 'integer', 'min:0', 'max:'.$maxQty],
+            $prefix => ['required', 'array:'.implode(',', OrderCarats::ids())],
+            $prefix.'.*' => ['nullable', 'integer', 'min:0', 'max:'.$maxQty],
         ];
     }
 
@@ -39,17 +32,13 @@ trait OrderFormRules
         return [
             'client_key' => 'kunci dokumen',
             'salesman_id' => 'salesman (ADMIN)',
-            'catalog_key' => 'produk',
-            'trans_date' => 'tanggal order',
-            'require_date' => 'tanggal kebutuhan',
-            'is_urgent' => 'patas',
-            'note' => 'catatan',
+            'product_id' => 'produk',
             'lines' => 'baris order',
             'lines.*.customer_id' => 'customer',
-            'lines.*.sepuh_id' => 'warna sepuh',
-            'lines.*.note' => 'keterangan',
             'lines.*.qty' => 'jumlah',
             'lines.*.qty.*' => 'jumlah',
+            'qty' => 'jumlah',
+            'qty.*' => 'jumlah',
             'version' => 'versi dokumen',
         ];
     }
@@ -60,11 +49,10 @@ trait OrderFormRules
     public function messages(): array
     {
         return [
-            'lines.*.customer_id.distinct' => 'Customer yang sama tidak boleh muncul dua kali dalam satu PO.',
+            'lines.*.customer_id.distinct' => 'Customer yang sama tidak boleh muncul dua kali dalam satu kiriman.',
             'lines.*.array' => 'Format baris order tidak valid.',
-            'trans_date.after_or_equal' => 'Tanggal order paling lama :date (maksimal '.config('salespo.order.max_backdate_days').' hari ke belakang).',
-            'trans_date.before_or_equal' => 'Tanggal order tidak boleh melewati hari ini.',
-            'require_date.after_or_equal' => 'Tanggal kebutuhan tidak boleh sebelum tanggal order.',
+            'lines.*.qty.array' => 'Kolom kadar tidak dikenal. Kadar yang tersedia: 6K, 8K, 16K, 17K.',
+            'qty.array' => 'Kolom kadar tidak dikenal. Kadar yang tersedia: 6K, 8K, 16K, 17K.',
             'lines.required' => 'Isi minimal satu baris order.',
         ];
     }

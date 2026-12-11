@@ -41,9 +41,8 @@ return [
         'web' => [
             'driver' => 'session',
             'provider' => 'users',
-            // Batas mutlak "Ingat saya" dalam menit (default 30 hari; bawaan Laravel 400 hari).
-            // Sesi aktif tanpa "Ingat saya" berakhir setelah SESSION_LIFETIME menit tanpa aktivitas.
-            'remember' => (int) env('AUTH_REMEMBER_MINUTES', 43200),
+            // Tabel user tidak punya kolom remember token: "Ingat saya" tidak didukung.
+            // Sesi berakhir setelah SESSION_LIFETIME menit tanpa aktivitas.
         ],
     ],
 
@@ -65,8 +64,10 @@ return [
     */
 
     'providers' => [
+        // Tabel `user` milik pengguna: login kolom SW, kata sandi teks biasa (App\Auth\PlainTextUserProvider,
+        // ADR-0007). Jangan diganti driver "eloquent": driver itu meng-hash ulang kata sandi saat login.
         'users' => [
-            'driver' => 'eloquent',
+            'driver' => 'salespo',
             'model' => env('AUTH_MODEL', User::class),
         ],
 
@@ -95,6 +96,8 @@ return [
     |
     */
 
+    // Reset kata sandi lewat email TIDAK dipakai: tabel user tidak punya kolom email dan SalesPO tidak
+    // menambah tabel token (ADR-0007). Kata sandi direset Admin di menu Pengguna.
     'passwords' => [
         'users' => [
             'provider' => 'users',

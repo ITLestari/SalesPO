@@ -2,35 +2,35 @@
 
 namespace App\Support;
 
-use App\Models\Erp\ProductCarat;
-use Illuminate\Support\Facades\Cache;
+use App\Models\ProductOrderItem;
 
 /**
- * Kolom kadar grid order (urut seperti formulir kertas) beserta label ERP (productcarat.Description)
- * dan warna penanda. Di-cache; dibersihkan saat master productcarat disinkronkan.
+ * Kolom kadar grid order = kolom qty tabel productorderitem (Carat6K, Carat8K, Carat16K, Carat17K),
+ * urut seperti formulir kertas. Warna penanda dari config salespo.order.carats.
+ *
+ * Kolom 8KP dan 17KP pada formulir kertas belum ada di tabel pengguna sehingga belum didukung.
  */
 final class OrderCarats
 {
-    public const CACHE_KEY = 'salespo:order-carats';
+    /**
+     * Kadar yang punya kolom di productorderitem. Jangan diubah tanpa perubahan struktur tabel.
+     */
+    private const IDS = [6, 8, 16, 17];
 
     /**
-     * @return list<array{id: int, code: string, color: string}>
+     * @return list<array{id: int, code: string, color: string, column: string}>
      */
     public static function all(): array
     {
-        /** @var list<array{id: int, code: string, color: string}> */
-        return Cache::remember(self::CACHE_KEY, now()->addMinutes(10), function (): array {
-            /** @var list<int> $ids */
-            $ids = config('salespo.order.carat_ids', []);
+        /** @var array<int, string> $colors */
+        $colors = (array) config('salespo.order.carats', []);
 
-            $labels = ProductCarat::query()->whereIn('ID', $ids)->pluck('Description', 'ID');
-
-            return array_map(fn (int $id): array => [
-                'id' => $id,
-                'code' => (string) ($labels[$id] ?? 'K'.$id),
-                'color' => self::color($id),
-            ], $ids);
-        });
+        return array_map(fn (int $carat): array => [
+            'id' => $carat,
+            'code' => $carat.'K',
+            'color' => (string) ($colors[$carat] ?? '#808080'),
+            'column' => ProductOrderItem::column($carat),
+        ], self::IDS);
     }
 
     /**
@@ -38,33 +38,6 @@ final class OrderCarats
      */
     public static function ids(): array
     {
-        return array_map(fn (array $carat): int => $carat['id'], self::all());
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    public static function codes(): array
-    {
-        $codes = [];
-
-        foreach (self::all() as $carat) {
-            $codes[$carat['id']] = $carat['code'];
-        }
-
-        return $codes;
-    }
-
-    public static function color(int $caratId): string
-    {
-        /** @var array<int, string> $colors */
-        $colors = config('salespo.order.carat_colors', []);
-
-        return $colors[$caratId] ?? (string) config('salespo.order.carat_default_color', '#808080');
-    }
-
-    public static function forget(): void
-    {
-        Cache::forget(self::CACHE_KEY);
+        return self::IDS;
     }
 }

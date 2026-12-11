@@ -2,76 +2,75 @@
 
 namespace App\Http\Controllers;
 
-use App\Enums\PurchaseOrderStatus;
-use App\Models\CatalogItem;
-use App\Models\PurchaseOrder;
+use App\Models\Product;
+use App\Models\ProductOrder;
 use App\Support\OrderCarats;
 use App\Support\OrderGrid;
 use App\Support\ProductPhotos;
 use Barryvdh\DomPDF\Facade\Pdf;
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 /**
- * Rekap per kartu produk untuk MPC: menggabungkan PO semua salesman menjadi satu lembar
- * seperti formulir kertas (ADMIN → CUSTOMER × kadar, Warna Sepuh, Keterangan, TOTAL).
+ * Rekap per produk untuk MPC: menggabungkan PO semua salesman menjadi satu lembar seperti
+ * formulir kertas (ADMIN → CUSTOMER × kadar, TOTAL), berdasarkan tanggal order (CreateDate).
  *
- * @phpstan-type RecapFilters array{q: string, from: string, to: string, status: string, product: string}
+ * @phpstan-type RecapFilters array{q: string, from: string, to: string, product: int|null}
  */
 class RecapController extends Controller
 {
     public function index(Request $request): Response
     {
-        Gate::authorize('viewRecap', PurchaseOrder::class);
+        Gate::authorize('viewRecap', ProductOrder::class);
 
         $filters = $this->filters($request);
+        $qtySum = 'SUM(productorderitem.Carat6K + productorderitem.Carat8K + productorderitem.Carat16K + COALESCE(productorderitem.Carat17K, 0))';
 
         $products = $this->baseQuery($filters)
-            ->when($filters['q'] !== '', fn (Builder $query) => $query->where('product_label', 'like', '%'.addcslashes($filters['q'], '%_\\').'%'))
-            ->selectRaw('product_model, product_serial_no, product_var_size, MAX(product_label) as product_label, COUNT(*) as orders_count, SUM(total_qty) as total_qty')
-            ->groupBy('product_model', 'product_serial_no', 'product_var_size')
+            ->leftJoin('product', 'product.ID', '=', 'productorder.Product')
+            ->when($filters['q'] !== '', fn (Builder $query) => $query->where('product.Description', 'like', '%'.addcslashes($filters['q'], '%_\\').'%'))
+            ->groupBy('productorder.Product')
+            ->selectRaw("productorder.Product as product_id, MAX(product.Description) as product_label, COUNT(*) as orders_count, {$qtySum} as total_qty")
             ->orderByDesc('total_qty')
+            ->orderBy('productorder.Product')
             ->paginate(20)
             ->withQueryString()
-            ->through(fn (PurchaseOrder $row): array => [
-                'key' => CatalogItem::makeKey($row->product_model, $row->product_serial_no, $row->product_var_size),
-                'label' => $row->product_label,
-                'orders_count' => (int) $row->getAttribute('orders_count'),
-                'total_qty' => (int) $row->getAttribute('total_qty'),
+            ->through(fn (stdClass $row): array => [
+                'product_id' => (int) $row->product_id,
+                'label' => $row->product_label !== null ? (string) $row->product_label : 'Produk #'.$row->product_id,
+                'orders_count' => (int) $row->orders_count,
+                'total_qty' => (int) $row->total_qty,
             ]);
 
         return Inertia::render('recap/Index', [
-            'filters' => $filters,
+            'filters' => [...$filters, 'product' => $filters['product'] !== null ? (string) $filters['product'] : ''],
             'products' => $products,
-            'selected' => $filters['product'] !== '' ? $this->sheet($filters) : null,
-            'statuses' => [
-                ['value' => 'AP', 'label' => 'Aktif & Posting'],
-                ['value' => 'A', 'label' => 'Aktif saja'],
-                ['value' => 'P', 'label' => 'Posting saja'],
-            ],
+            'selected' => $filters['product'] !== null ? $this->sheet($filters) : null,
         ]);
     }
 
     public function pdf(Request $request): HttpResponse
     {
-        Gate::authorize('viewRecap', PurchaseOrder::class);
+        Gate::authorize('viewRecap', ProductOrder::class);
 
         $filters = $this->filters($request);
-        $sheet = $filters['product'] !== '' ? $this->sheet($filters) : null;
+        $sheet = $filters['product'] !== null ? $this->sheet($filters) : null;
 
         abort_if($sheet === null, 404, 'Tidak ada PO untuk produk dan periode ini.');
 
         return Pdf::loadView('pdf.recap', [
             'sheet' => $sheet,
             'filters' => $filters,
-            'photo' => ProductPhotos::dataUri(is_string($sheet['photo']) ? $sheet['photo'] : null),
+            'photo' => ProductPhotos::dataUriFor($sheet['product']['id']),
             'printedAt' => now(),
-            'printedBy' => $request->user()->name,
-        ])->setPaper('a4', 'portrait')->stream('rekap-'.$sheet['key'].'.pdf');
+            'printedBy' => $request->user()->SW,
+        ])->setPaper('a4', 'portrait')->stream('rekap-produk-'.$sheet['product']['id'].'.pdf');
     }
 
     /**
@@ -83,55 +82,44 @@ class RecapController extends Controller
             'q' => ['nullable', 'string', 'max:100'],
             'from' => ['nullable', 'date_format:Y-m-d'],
             'to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:from'],
-            'status' => ['nullable', 'in:A,P,AP'],
-            'product' => ['nullable', 'string', 'max:40', 'regex:/^\d+-\d+-\d+$/'],
+            'product' => ['nullable', 'integer', 'min:1', 'max:2147483647'],
         ], attributes: ['from' => 'tanggal awal', 'to' => 'tanggal akhir', 'product' => 'produk']);
 
         return [
             'q' => (string) ($validated['q'] ?? ''),
             'from' => (string) ($validated['from'] ?? today()->startOfMonth()->toDateString()),
             'to' => (string) ($validated['to'] ?? today()->toDateString()),
-            'status' => (string) ($validated['status'] ?? 'AP'),
-            'product' => (string) ($validated['product'] ?? ''),
+            'product' => isset($validated['product']) ? (int) $validated['product'] : null,
         ];
     }
 
     /**
      * @param  RecapFilters  $filters
-     * @return Builder<PurchaseOrder>
      */
     private function baseQuery(array $filters): Builder
     {
-        $statuses = match ($filters['status']) {
-            'A' => [PurchaseOrderStatus::Active->value],
-            'P' => [PurchaseOrderStatus::Posted->value],
-            default => [PurchaseOrderStatus::Active->value, PurchaseOrderStatus::Posted->value],
-        };
-
-        return PurchaseOrder::query()
-            ->whereIn('status', $statuses)
-            ->whereBetween('trans_date', [$filters['from'], $filters['to']]);
+        return DB::table('productorder')
+            ->join('productorderitem', 'productorderitem.IDM', '=', 'productorder.ID')
+            ->where('productorder.CreateDate', '>=', $filters['from'].' 00:00:00')
+            ->where('productorder.CreateDate', '<=', $filters['to'].' 23:59:59');
     }
 
     /**
      * @param  RecapFilters  $filters
-     * @return array<string, mixed>|null
+     * @return array{product: array{id: int, label: string, platform: int|null, photo_url: string|null}, carats: list<array{id: int, code: string, color: string, column: string}>, groups: list<array<string, mixed>>, totals: array<int, int>, total: int, orders: list<array{id: int, number: string, salesman_code: string, customer_label: string}>}|null
      */
     private function sheet(array $filters): ?array
     {
-        [$model, $serialNo, $varSize] = array_map('intval', explode('-', $filters['product']));
+        $productId = (int) $filters['product'];
 
-        $orders = $this->baseQuery($filters)
-            ->where('product_model', $model)
-            ->where('product_serial_no', $serialNo)
-            ->where('product_var_size', $varSize)
-            ->with('items')
-            ->orderBy('id')
+        $orders = ProductOrder::query()
+            ->where('Product', $productId)
+            ->createdBetween($filters['from'], $filters['to'])
+            ->with(['item.customerRecord', 'item.salesmanUser'])
+            ->orderBy('ID')
             ->get();
 
-        $first = $orders->first();
-
-        if ($first === null) {
+        if ($orders->isEmpty()) {
             return null;
         }
 
@@ -142,29 +130,25 @@ class RecapController extends Controller
             array_push($rows, ...$group['rows']);
         }
 
-        $catalog = CatalogItem::query()->where('key', $filters['product'])->first();
+        $product = Product::query()->find($productId);
 
         return [
-            'key' => $filters['product'],
-            'label' => $first->product_label,
-            'photo' => $first->product_photo,
-            'photo_url' => ProductPhotos::url($first->product_photo),
-            'weight_min' => $catalog !== null ? $catalog->weight_min : $first->product_weight_min,
-            'weight_max' => $catalog !== null ? $catalog->weight_max : $first->product_weight_max,
-            'is_dc' => $catalog !== null ? $catalog->is_dc : $first->product_is_dc,
-            'platform_tray' => $catalog !== null ? $catalog->platform_tray : $first->platform_tray,
-            'min_order' => $catalog !== null ? $catalog->min_order : $first->min_order,
+            'product' => [
+                'id' => $productId,
+                'label' => $product !== null ? $product->Description : 'Produk #'.$productId,
+                'platform' => $product?->Platform,
+                'photo_url' => ProductPhotos::urlFor($productId),
+            ],
             'carats' => OrderCarats::all(),
             'groups' => $groups,
             'totals' => OrderGrid::totals($rows),
             'total' => array_sum(array_column($groups, 'total')),
-            'orders' => $orders->map(fn (PurchaseOrder $order): array => [
-                'ulid' => $order->ulid,
-                'number' => $order->number,
-                'salesman_code' => $order->salesman_code,
-                'status' => $order->status->value,
-                'status_label' => $order->status->label(),
-            ])->all(),
+            'orders' => array_values($orders->map(fn (ProductOrder $order): array => [
+                'id' => $order->ID,
+                'number' => $order->number(),
+                'salesman_code' => $order->item !== null ? $order->item->salesmanLabel() : '-',
+                'customer_label' => $order->item !== null ? $order->item->customerLabel() : '-',
+            ])->all()),
         ];
     }
 }

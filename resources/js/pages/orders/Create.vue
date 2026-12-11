@@ -5,7 +5,6 @@ import { CircleAlert, CloudOff, FileClock, Save } from '@lucide/vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import OrderForm from '@/components/orders/OrderForm.vue';
-import type { OrderHeaderForm } from '@/components/orders/OrderForm.vue';
 import ProductPicker from '@/components/orders/ProductPicker.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -21,15 +20,15 @@ import {
     newId,
     saveDraft,
 } from '@/lib/db';
-import type { Draft, DraftStatus, StoredReference } from '@/lib/db';
-import { addMonthsIso, formatRelative, todayIso } from '@/lib/format';
+import type { Draft, DraftPayload, StoredReference } from '@/lib/db';
+import { formatRelative } from '@/lib/format';
 import {
     caratTotals,
     emptyErrors,
     fromPayloadLines,
     gridRows,
-    hasContent,
     hasMappedErrors,
+    hasQty,
     mapServerErrors,
     rekeyLineErrors,
     toPayloadLines,
@@ -37,7 +36,7 @@ import {
 import type { LineMap, MappedErrors } from '@/lib/orderForm';
 import { loadReference, submitDraft, syncState } from '@/lib/sync';
 import { create, drafts, index, store } from '@/routes/orders';
-import type { CatalogProduct, OrderSummary, ReferenceData } from '@/types';
+import type { CatalogProduct, OrderSettings, ReferenceData } from '@/types';
 
 defineOptions({
     layout: {
@@ -53,7 +52,7 @@ const props = defineProps<{
 }>();
 
 const page = usePage();
-const userId = computed(() => page.props.auth.user.ulid);
+const userId = computed(() => page.props.auth.user.id);
 
 const loading = ref(true);
 const storageOk = ref(true);
@@ -63,13 +62,7 @@ const locked = ref<Draft | null>(null);
 const draftId = ref(newId());
 const clientKey = ref(newId());
 const product = ref<CatalogProduct | null>(null);
-const form = ref<OrderHeaderForm>({
-    salesman_id: null,
-    trans_date: todayIso(),
-    require_date: '',
-    is_urgent: false,
-    note: '',
-});
+const salesmanId = ref<number | null>(null);
 const lines = ref<LineMap>({});
 const errors = ref<MappedErrors>(emptyErrors());
 const submitting = ref(false);
@@ -77,11 +70,9 @@ const pickerOpen = ref(false);
 const savedAt = ref<number | null>(null);
 const hydrating = ref(true);
 
-const settings = computed(
+const settings = computed<OrderSettings>(
     () =>
         reference.value?.settings ?? {
-            require_date_months: 1,
-            max_backdate_days: 30,
             max_qty_per_cell: 9999,
             max_lines: 200,
             stock_code: 'STOK',
@@ -96,37 +87,31 @@ function plain<T>(value: T): T {
 function rowDefs() {
     return gridRows(
         reference.value?.customers ?? [],
-        form.value.salesman_id,
+        salesmanId.value,
         settings.value.stock_code,
     );
 }
 
 function salesmanCode(): string | null {
     return (
-        reference.value?.salesmen.find(
-            (item) => item.id === form.value.salesman_id,
-        )?.code ?? null
+        reference.value?.salesmen.find((item) => item.id === salesmanId.value)
+            ?.code ?? null
     );
 }
 
 function hasAnyContent(): boolean {
     return (
         product.value !== null ||
-        form.value.note.trim() !== '' ||
-        Object.values(lines.value).some((line) => hasContent(line))
+        Object.values(lines.value).some((line) => hasQty(line))
     );
 }
 
-function buildPayload(onlyWithQty: boolean): Draft['payload'] {
+function buildPayload(): DraftPayload {
     return plain({
         client_key: clientKey.value,
-        salesman_id: form.value.salesman_id,
-        catalog_key: product.value?.key ?? '',
-        trans_date: form.value.trans_date,
-        require_date: form.value.require_date,
-        is_urgent: form.value.is_urgent,
-        note: form.value.note.trim(),
-        lines: toPayloadLines(lines.value, rowDefs(), { onlyWithQty }),
+        salesman_id: salesmanId.value,
+        product_id: product.value?.id ?? null,
+        lines: toPayloadLines(lines.value, rowDefs()),
     });
 }
 
@@ -139,9 +124,7 @@ function rememberDraftInUrl(id: string): void {
     }
 }
 
-async function persist(
-    options: { status?: DraftStatus; onlyWithQty?: boolean } = {},
-): Promise<Draft | null> {
+async function persist(): Promise<Draft | null> {
     if (!storageOk.value) {
         return null;
     }
@@ -151,8 +134,8 @@ async function persist(
     const draft: Draft = {
         id: draftId.value,
         userId: userId.value,
-        status: options.status ?? 'draft',
-        payload: buildPayload(options.onlyWithQty ?? false),
+        status: 'draft',
+        payload: buildPayload(),
         product: product.value !== null ? plain(product.value) : null,
         salesmanCode: salesmanCode(),
         totalQty: caratTotals(lines.value, reference.value?.carats ?? []).total,
@@ -180,13 +163,7 @@ function hydrate(draft: Draft): void {
     draftId.value = draft.id;
     clientKey.value = draft.payload.client_key;
     product.value = draft.product;
-    form.value = {
-        salesman_id: draft.payload.salesman_id ?? null,
-        trans_date: draft.payload.trans_date,
-        require_date: draft.payload.require_date,
-        is_urgent: draft.payload.is_urgent,
-        note: draft.payload.note ?? '',
-    };
+    salesmanId.value = draft.payload.salesman_id ?? null;
     lines.value = fromPayloadLines(draft.payload.lines);
     savedAt.value = draft.updatedAt;
 
@@ -201,26 +178,21 @@ function hydrate(draft: Draft): void {
     }
 }
 
-async function applyReference(
-    stored: StoredReference | undefined,
-): Promise<void> {
+function applyReference(stored: StoredReference | undefined): void {
     if (stored === undefined) {
         return;
     }
 
     reference.value = stored.data;
 
-    if (!props.canChooseSalesman && form.value.salesman_id === null) {
-        form.value = {
-            ...form.value,
-            salesman_id: stored.data.salesmen[0]?.id ?? null,
-        };
+    if (!props.canChooseSalesman && salesmanId.value === null) {
+        salesmanId.value = stored.data.salesmen[0]?.id ?? null;
     }
 }
 
 onMounted(async () => {
     storageOk.value = await isDatabaseAvailable();
-    await applyReference(
+    applyReference(
         storageOk.value ? await loadReference(userId.value) : undefined,
     );
 
@@ -238,16 +210,6 @@ onMounted(async () => {
         }
     }
 
-    if (form.value.require_date === '') {
-        form.value = {
-            ...form.value,
-            require_date: addMonthsIso(
-                form.value.trans_date,
-                settings.value.require_date_months,
-            ),
-        };
-    }
-
     loading.value = false;
     // Perubahan setelah ini dianggap isian pengguna (autosave aktif).
     window.setTimeout(() => {
@@ -260,7 +222,7 @@ watch(
     () => syncState.referenceAt,
     async () => {
         if (storageOk.value) {
-            await applyReference(
+            applyReference(
                 await getMeta<StoredReference>(
                     metaKeys.reference(userId.value),
                 ),
@@ -271,7 +233,7 @@ watch(
 
 // Autosave draf ke perangkat.
 watchDebounced(
-    [form, lines, product],
+    [salesmanId, lines, product],
     () => {
         if (hydrating.value || submitting.value || locked.value !== null) {
             return;
@@ -287,7 +249,7 @@ watchDebounced(
 function selectProduct(selected: CatalogProduct): void {
     product.value = selected;
     const fields = { ...errors.value.fields };
-    delete fields.catalog_key;
+    delete fields.product_id;
     errors.value = { ...errors.value, fields };
 }
 
@@ -325,11 +287,11 @@ function showErrors(raw: Record<string, string>, message: string): void {
 
 /** Cadangan bila IndexedDB tidak tersedia: kirim langsung (tanpa antrean offline). */
 async function submitDirect(): Promise<void> {
-    const payload = buildPayload(true);
+    const payload = buildPayload();
 
     try {
         const response = await api<{
-            data: OrderSummary & { url: string };
+            data: { number: string; url: string };
         }>(store.url(), { method: 'POST', body: payload, timeout: 30_000 });
         toast.success(`PO ${response.data.data.number} berhasil dikirim.`);
         router.visit(response.data.data.url);
@@ -360,7 +322,7 @@ async function submit(): Promise<void> {
             return;
         }
 
-        const saved = await persist({ onlyWithQty: true });
+        const saved = await persist();
 
         if (saved === null) {
             return;
@@ -435,7 +397,7 @@ const userCanCreate = computed(() => page.props.auth.can.create_orders);
             <AlertTitle>Mode offline</AlertTitle>
             <AlertDescription>
                 PO disimpan di perangkat ini dan dikirim otomatis saat koneksi
-                kembali.
+                kembali. Tanggal order dicatat saat PO diterima server.
             </AlertDescription>
         </Alert>
 
@@ -459,7 +421,7 @@ const userCanCreate = computed(() => page.props.auth.can.create_orders);
             <CircleAlert />
             <AlertTitle>Akun belum bisa membuat PO</AlertTitle>
             <AlertDescription>
-                Akun Anda belum terhubung ke data salesman ERP. Hubungi admin.
+                Akun Anda tidak memiliki akses membuat PO. Hubungi admin.
             </AlertDescription>
         </Alert>
 
@@ -492,7 +454,7 @@ const userCanCreate = computed(() => page.props.auth.can.create_orders);
                         as-child
                     >
                         <Link :href="locked.result.url"
-                            >Lihat {{ locked.result.number }}</Link
+                            >Lihat PO {{ locked.result.number }}</Link
                         >
                     </Button>
                 </div>
@@ -501,15 +463,13 @@ const userCanCreate = computed(() => page.props.auth.can.create_orders);
 
         <OrderForm
             v-else
-            v-model:form="form"
+            v-model:salesman-id="salesmanId"
             v-model:lines="lines"
-            mode="create"
             :product="product"
             :salesmen="reference.salesmen"
             :can-choose-salesman="canChooseSalesman"
             :customers="reference.customers"
             :carats="reference.carats"
-            :sepuh="reference.sepuh"
             :settings="reference.settings"
             :errors="errors"
             :submitting="submitting"

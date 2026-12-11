@@ -6,7 +6,6 @@ import {
     invalidateCatalogIndex,
     isDatabaseAvailable,
     metaKeys,
-    newId,
     pruneSentDrafts,
     setMeta,
 } from '@/lib/db';
@@ -22,8 +21,9 @@ import type { CatalogProduct, OrderSummary, ReferenceData } from '@/types';
 /**
  * Sinkronisasi perangkat ↔ server:
  * 1. Outbox: kirim PO yang diantre (idempoten lewat client_key) — prioritas utama.
- * 2. Data referensi (salesman, customer, kadar, warna sepuh) dengan ETag.
- * 3. Katalog produk: delta dengan kursor (updated_at, id).
+ * 2. Data referensi (salesman, customer, kadar) dengan ETag.
+ * 3. Katalog produk aktif per halaman dengan kursor (versi katalog + ID terakhir);
+ *    bila katalog berubah, server membalas 422 dan perangkat mengunduh ulang penuh.
  *
  * Pemicu: aplikasi dibuka, kembali online, tab aktif lagi, interval 60 detik, tombol manual.
  * Web Locks mencegah dua tab mengirim/menyinkron bersamaan.
@@ -58,11 +58,17 @@ type CatalogPage = {
     next_cursor: string | null;
     has_more: boolean;
     full: boolean;
+    version: string;
     server_time: string;
 };
 
 type StoreResponse = {
-    data: OrderSummary & { url: string };
+    data: {
+        orders: OrderSummary[];
+        ids: number[];
+        number: string;
+        url: string;
+    };
     replayed: boolean;
 };
 
@@ -191,7 +197,7 @@ function bindListeners(): void {
 }
 
 async function refreshStatus(): Promise<void> {
-    syncState.catalogCount = await db.catalog.count();
+    syncState.catalogCount = await db.products.count();
     syncState.catalogSyncedAt =
         (await getMeta<number>(metaKeys.catalogSyncedAt)) ?? null;
 
@@ -366,7 +372,7 @@ export async function syncCatalog(): Promise<void> {
                 { timeout: 60_000 },
             );
         } catch (error) {
-            // Kursor tidak valid (mis. format berubah) → unduh ulang dari awal sekali.
+            // Katalog berubah di server / kursor tidak valid → unduh ulang dari awal sekali.
             if (
                 error instanceof ApiError &&
                 error.status === 422 &&
@@ -391,22 +397,22 @@ export async function syncCatalog(): Promise<void> {
         } = response.data;
         const startFresh = full && cursor === null;
 
-        await db.transaction('rw', db.catalog, db.meta, async () => {
+        await db.transaction('rw', db.products, db.meta, async () => {
             if (startFresh) {
-                await db.catalog.clear();
+                await db.products.clear();
             }
 
             const active = data.filter((item) => item.is_active);
             const inactive = data
                 .filter((item) => !item.is_active)
-                .map((item) => item.key);
+                .map((item) => item.id);
 
             if (active.length > 0) {
-                await db.catalog.bulkPut(active);
+                await db.products.bulkPut(active);
             }
 
             if (inactive.length > 0) {
-                await db.catalog.bulkDelete(inactive);
+                await db.products.bulkDelete(inactive);
             }
 
             await setMeta(metaKeys.catalogCursor, nextCursor);
@@ -425,14 +431,14 @@ export async function syncCatalog(): Promise<void> {
     }
 
     syncState.catalogSyncedAt = Date.now();
-    syncState.catalogCount = await db.catalog.count();
+    syncState.catalogCount = await db.products.count();
 }
 
 /** Hapus katalog lokal lalu unduh ulang penuh (tombol "Unduh ulang katalog"). */
 export async function resetCatalog(): Promise<void> {
     await withLock('data', true, async () => {
-        await db.transaction('rw', db.catalog, db.meta, async () => {
-            await db.catalog.clear();
+        await db.transaction('rw', db.products, db.meta, async () => {
+            await db.products.clear();
             await setMeta(metaKeys.catalogCursor, null);
         });
         invalidateCatalogIndex();
@@ -507,7 +513,7 @@ async function sendDraft(
         });
 
         const result: DraftResult = {
-            ulid: response.data.data.ulid,
+            ids: response.data.data.ids,
             number: response.data.data.number,
             url: response.data.data.url,
             replayed: response.data.replayed,
@@ -562,30 +568,22 @@ async function sendDraft(
             };
         }
 
-        // 4xx lain (validasi, izin, konflik kunci) → PO pasti belum dibuat; perlu tindakan pengguna.
-        const message =
-            apiError.status === 409
-                ? 'Kunci dokumen bentrok dengan PO lain. Draf diberi kunci baru — periksa lalu kirim ulang.'
-                : apiError.message;
+        // 4xx lain (validasi, izin) → PO pasti belum dibuat; perlu tindakan pengguna.
+        // client_key tetap: server hanya mencatat kunci setelah PO berhasil disimpan.
+        const message = apiError.message;
+        const errors = rekeyLineErrors(apiError.errors, draft.payload.lines);
 
         await db.drafts.update(draft.id, {
             status: 'invalid',
             lastError: message,
-            fieldErrors: rekeyLineErrors(apiError.errors, draft.payload.lines),
+            fieldErrors: errors,
             nextAttemptAt: null,
             updatedAt: Date.now(),
-            ...(apiError.status === 409
-                ? { payload: { ...draft.payload, client_key: newId() } }
-                : {}),
         });
 
         emit({ type: 'invalid', draft, message, interactive });
 
-        return {
-            status: 'invalid',
-            message,
-            errors: rekeyLineErrors(apiError.errors, draft.payload.lines),
-        };
+        return { status: 'invalid', message, errors };
     }
 }
 

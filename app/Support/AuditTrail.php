@@ -2,15 +2,18 @@
 
 namespace App\Support;
 
-use App\Models\AuditLog;
+use App\Events\AuditRecorded;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 /**
- * Pencatat audit log (append-only). Dipanggil dari Action di dalam transaksi yang sama
- * dengan perubahan data sehingga log dan data selalu konsisten.
+ * Pencatat audit log (append-only) ke berkas harian storage/logs/audit-YYYY-MM-DD.log (format JSON),
+ * karena database pengguna tidak punya tabel audit dan SalesPO tidak menambah tabel (ADR-0007).
+ *
+ * Kata sandi tidak pernah dicatat.
  */
 final class AuditTrail
 {
@@ -26,20 +29,40 @@ final class AuditTrail
         array $new = [],
         array $metadata = [],
         ?User $user = null,
-    ): AuditLog {
+    ): void {
         $request = request();
         $actor = $user ?? Auth::user();
 
-        return AuditLog::query()->create([
-            'user_id' => $actor instanceof User ? $actor->id : null,
-            'event' => $event,
-            'auditable_type' => $subject?->getMorphClass(),
-            'auditable_id' => $subject?->getKey(),
-            'old_values' => $old === [] ? null : $old,
-            'new_values' => $new === [] ? null : $new,
+        $context = array_filter([
+            'user_id' => $actor instanceof User ? $actor->ID : null,
+            'user' => $actor instanceof User ? $actor->SW : null,
+            'subject_type' => $subject?->getTable(),
+            'subject_id' => $subject?->getKey(),
+            'old' => $old === [] ? null : $old,
+            'new' => $new === [] ? null : $new,
             'metadata' => $metadata === [] ? null : $metadata,
-            'ip_address' => $request->ip(),
-            'user_agent' => Str::limit((string) $request->userAgent(), 250, ''),
-        ]);
+            'ip' => $request->ip(),
+            'user_agent' => $request->userAgent() !== null ? Str::limit($request->userAgent(), 250, '') : null,
+        ], fn (mixed $value): bool => $value !== null);
+
+        Log::channel(self::channel())->info($event, $context);
+
+        AuditRecorded::dispatch($event, $context);
+    }
+
+    /**
+     * Nama channel audit. LOG_AUDIT_CHANNEL=null dibaca env() sebagai null PHP → channel "null"
+     * (tidak dicatat, untuk test). Nilai kosong → "audit", agar audit tidak mati karena salah isi
+     * dan Laravel tidak jatuh ke logger darurat (laravel.log) karena nama channel kosong.
+     */
+    private static function channel(): string
+    {
+        $channel = config('logging.audit_channel');
+
+        if ($channel === null) {
+            return 'null';
+        }
+
+        return is_string($channel) && trim($channel) !== '' ? trim($channel) : 'audit';
     }
 }

@@ -1,18 +1,4 @@
-/** Label berbahasa Indonesia untuk kejadian audit & status yang tampil di UI. */
-
-export const auditEventLabels: Record<string, string> = {
-    'purchase_order.created': 'PO dibuat',
-    'purchase_order.updated': 'PO diubah',
-    'purchase_order.posted': 'Disetujui MPC (Posting)',
-    'purchase_order.cancelled': 'PO dibatalkan',
-    'purchase_order.erp_requeued': 'Dikirim ulang ke antrean ERP',
-    'purchase_order.erp_accepted': 'Diterima ERP',
-    'purchase_order.erp_rejected': 'Ditolak ERP',
-};
-
-export function auditEventLabel(event: string): string {
-    return auditEventLabels[event] ?? event;
-}
+/** Label berbahasa Indonesia untuk status draf offline yang tampil di UI. */
 
 export const draftStatusLabels = {
     draft: 'Draf',

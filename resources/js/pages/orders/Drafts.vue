@@ -31,7 +31,6 @@ import { useLiveQuery } from '@/composables/useLiveQuery';
 import { db, deleteDraft } from '@/lib/db';
 import type { Draft } from '@/lib/db';
 import {
-    formatDate,
     formatDateTime,
     formatNumber,
     formatRelative,
@@ -55,7 +54,7 @@ defineOptions({
 });
 
 const page = usePage();
-const userId = computed(() => page.props.auth.user.ulid);
+const userId = computed(() => page.props.auth.user.id);
 const canCreate = computed(() => page.props.auth.can.create_orders);
 
 const items = useLiveQuery(
@@ -300,7 +299,7 @@ function productLabel(draft: Draft) {
                             </p>
                             <p class="text-xs text-muted-foreground">
                                 {{ draft.salesmanCode ?? '-' }} ·
-                                {{ formatDate(draft.payload.trans_date) }} ·
+                                {{ draft.payload.lines.length }} customer ·
                                 {{ formatNumber(draft.totalQty) }} pcs · diubah
                                 {{ formatRelative(draft.updatedAt) }}
                             </p>
@@ -412,7 +411,7 @@ function productLabel(draft: Draft) {
                 >
                     <div class="min-w-0 text-sm">
                         <p class="font-medium">
-                            {{ draft.result?.number }}
+                            PO {{ draft.result?.number }}
                             <span class="font-normal text-muted-foreground"
                                 >· {{ productLabel(draft).main }}
                                 {{ productLabel(draft).size }}</span

@@ -2,14 +2,18 @@
 
 namespace App\Http\Requests\Admin;
 
-use App\Enums\UserRole;
+use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 
 /**
- * Validasi form akun (buat & ubah) oleh Admin.
+ * Validasi form akun (buat & ubah) oleh Admin, sesuai kolom tabel `user`:
+ * ID (int, opsional saat buat → MAX(ID) + 1), SW (username, maks 10), Password (teks biasa,
+ * maks 20), Permission (permission.ID).
+ *
+ * ID & username tidak dapat diubah: SW dipakai sebagai productorder.CreateBy.
  */
 class UserFormRequest extends FormRequest
 {
@@ -25,7 +29,7 @@ class UserFormRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         if ($this->has('username')) {
-            $this->merge(['username' => mb_strtolower(trim((string) $this->input('username')))]);
+            $this->merge(['username' => trim((string) $this->input('username'))]);
         }
     }
 
@@ -34,22 +38,17 @@ class UserFormRequest extends FormRequest
      */
     public function rules(): array
     {
-        $target = $this->route('user');
-        $creating = ! $target instanceof User;
+        $creating = ! $this->route('user') instanceof User;
 
         return [
-            'name' => ['required', 'string', 'max:255'],
-            'username' => $creating
-                ? ['required', 'string', 'min:3', 'max:30', 'regex:/^[a-z0-9._-]+$/', Rule::unique(User::class)]
+            'user_id' => $creating
+                ? ['nullable', 'integer', 'min:1', 'max:2147483647', Rule::unique(User::class, 'ID')]
                 : ['prohibited'],
-            'email' => ['nullable', 'string', 'email', 'max:255', Rule::unique(User::class)->ignore($target instanceof User ? $target->id : null)],
+            'username' => $creating
+                ? ['required', 'string', 'max:10', 'regex:/^[A-Za-z0-9._-]+$/', Rule::unique(User::class, 'SW')]
+                : ['prohibited'],
             'password' => [$creating ? 'required' : 'nullable', 'string', Password::default(), 'confirmed'],
-            'role' => ['required', Rule::enum(UserRole::class)],
-            'employee_id' => [
-                Rule::requiredIf($this->input('role') === UserRole::Sales->value),
-                'nullable', 'integer', Rule::exists('employee', 'ID'),
-            ],
-            'is_active' => ['sometimes', 'boolean'],
+            'permission_id' => ['required', 'integer', Rule::exists(Permission::class, 'ID')],
         ];
     }
 
@@ -59,13 +58,10 @@ class UserFormRequest extends FormRequest
     public function attributes(): array
     {
         return [
-            'name' => 'nama',
-            'username' => 'username',
-            'email' => 'email',
+            'user_id' => 'ID pengguna',
+            'username' => 'username (SW)',
             'password' => 'kata sandi',
-            'role' => 'peran',
-            'employee_id' => 'salesman ERP',
-            'is_active' => 'status aktif',
+            'permission_id' => 'hak akses (permission)',
         ];
     }
 
@@ -75,9 +71,11 @@ class UserFormRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'username.regex' => 'Username hanya boleh huruf kecil, angka, titik, garis bawah, atau tanda hubung.',
+            'username.regex' => 'Username hanya boleh huruf, angka, titik, garis bawah, atau tanda hubung.',
+            'username.unique' => 'Username sudah dipakai.',
             'username.prohibited' => 'Username tidak dapat diubah.',
-            'employee_id.required' => 'Akun sales wajib ditautkan ke salesman ERP.',
+            'user_id.unique' => 'ID pengguna sudah dipakai.',
+            'user_id.prohibited' => 'ID pengguna tidak dapat diubah.',
         ];
     }
 }

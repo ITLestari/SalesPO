@@ -15,7 +15,9 @@ return [
     |
     */
 
-    'default' => env('CACHE_STORE', 'database'),
+    // SalesPO: "file" (storage/framework/cache). Driver "database" butuh tabel cache yang tidak ada di
+    // database pengguna (ADR-0007). Dipakai untuk rate limit, kunci idempotensi, dan versi katalog.
+    'default' => env('CACHE_STORE', 'file'),
 
     /*
     |--------------------------------------------------------------------------

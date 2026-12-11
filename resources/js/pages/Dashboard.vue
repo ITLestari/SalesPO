@@ -1,40 +1,41 @@
 <script setup lang="ts">
 import { Head, Link, usePage } from '@inertiajs/vue3';
 import {
-    CircleAlert,
-    CircleCheck,
-    CircleX,
-    ClipboardCheck,
-    Clock,
+    Bell,
+    CalendarDays,
+    ClipboardList,
     FileClock,
     FilePlus2,
+    LayoutList,
     Sun,
-    Zap,
 } from '@lucide/vue';
 import { computed } from 'vue';
 import EmptyState from '@/components/EmptyState.vue';
-import ErpStatusBadge from '@/components/orders/ErpStatusBadge.vue';
-import StatusBadge from '@/components/orders/StatusBadge.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useLiveQuery } from '@/composables/useLiveQuery';
 import { db } from '@/lib/db';
-import { formatDate, formatNumber, splitProductLabel } from '@/lib/format';
+import {
+    formatDateTime,
+    formatNumber,
+    splitProductLabel,
+    toIsoDate,
+    todayIso,
+} from '@/lib/format';
 import { syncState } from '@/lib/sync';
 import { dashboard } from '@/routes';
+import { index as notifications } from '@/routes/notifications';
 import { create, drafts, index, show } from '@/routes/orders';
+import { index as recap } from '@/routes/recap';
 import type { OrderSummary } from '@/types';
 
 const props = defineProps<{
     stats: {
-        active: number;
-        posted: number;
-        cancelled: number;
         today: number;
-        erp_rejected: number;
+        month: number;
+        total: number;
     };
-    pending: OrderSummary[];
     recent: OrderSummary[];
 }>();
 
@@ -47,6 +48,7 @@ defineOptions({
 const page = usePage();
 const user = computed(() => page.props.auth.user);
 const can = computed(() => page.props.auth.can);
+const unread = computed(() => page.props.notifications?.unread ?? 0);
 
 const localQueue = useLiveQuery(
     async () => {
@@ -70,40 +72,42 @@ const localQueue = useLiveQuery(
     { drafts: 0, queued: 0, invalid: 0 },
 );
 
-const cards = computed(() => [
-    {
-        label: 'Aktif',
-        hint: 'Menunggu persetujuan MPC',
-        value: props.stats.active,
-        icon: Clock,
-        href: index.url({ query: { status: 'A' } }),
-        tone: 'text-blue-700 dark:text-blue-300',
-    },
-    {
-        label: 'Posting',
-        hint: 'Disetujui MPC',
-        value: props.stats.posted,
-        icon: CircleCheck,
-        href: index.url({ query: { status: 'P' } }),
-        tone: 'text-green-700 dark:text-green-300',
-    },
-    {
-        label: 'Batal',
-        hint: 'Dibatalkan',
-        value: props.stats.cancelled,
-        icon: CircleX,
-        href: index.url({ query: { status: 'C' } }),
-        tone: 'text-red-700 dark:text-red-300',
-    },
-    {
-        label: 'Masuk hari ini',
-        hint: 'PO terkirim hari ini',
-        value: props.stats.today,
-        icon: Sun,
-        href: index.url(),
-        tone: 'text-amber-700 dark:text-amber-300',
-    },
-]);
+const cards = computed(() => {
+    const today = todayIso();
+    const now = new Date();
+    const monthStart = toIsoDate(
+        new Date(now.getFullYear(), now.getMonth(), 1),
+    );
+
+    return [
+        {
+            label: 'Hari ini',
+            hint: 'PO tercatat hari ini',
+            value: props.stats.today,
+            icon: Sun,
+            href: index.url({ query: { from: today, to: today } }),
+            tone: 'text-amber-700 dark:text-amber-300',
+        },
+        {
+            label: 'Bulan ini',
+            hint: 'Sejak awal bulan',
+            value: props.stats.month,
+            icon: CalendarDays,
+            href: index.url({ query: { from: monthStart, to: today } }),
+            tone: 'text-blue-700 dark:text-blue-300',
+        },
+        {
+            label: 'Semua PO',
+            hint: can.value.manage_all_orders
+                ? 'Seluruh PO di SalesPO'
+                : 'Seluruh PO Anda',
+            value: props.stats.total,
+            icon: ClipboardList,
+            href: index.url(),
+            tone: 'text-green-700 dark:text-green-300',
+        },
+    ];
+});
 
 const greeting = computed(() => {
     const hour = new Date().getHours();
@@ -130,7 +134,7 @@ const greeting = computed(() => {
     <div class="mx-auto flex w-full max-w-7xl flex-col gap-6 p-4 md:p-6">
         <PageHeader
             :title="`${greeting}, ${user.name}`"
-            :description="`${user.role_label} · ringkasan Purchase Order Anda`"
+            :description="`${user.role_label ?? 'Pengguna'} · ringkasan Purchase Order`"
         >
             <template #actions>
                 <Button v-if="can.create_orders" as-child>
@@ -170,7 +174,7 @@ const greeting = computed(() => {
         <!-- Statistik -->
         <section
             aria-label="Statistik PO"
-            class="grid grid-cols-2 gap-3 lg:grid-cols-4"
+            class="grid grid-cols-2 gap-3 lg:grid-cols-3"
         >
             <Link
                 v-for="card in cards"
@@ -195,124 +199,88 @@ const greeting = computed(() => {
             </Link>
         </section>
 
-        <Link
-            v-if="can.manage_all_orders && stats.erp_rejected > 0"
-            :href="index.url({ query: { erp: 'rejected' } })"
-            class="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900 hover:bg-red-100 dark:border-red-900 dark:bg-red-950 dark:text-red-100"
+        <!-- Pintasan MPC/Admin -->
+        <section
+            v-if="can.view_recap"
+            aria-label="Pintasan MPC"
+            class="grid gap-3 sm:grid-cols-2"
         >
-            <CircleAlert class="size-5 shrink-0" aria-hidden="true" />
-            <span class="flex-1">
-                <b>{{ stats.erp_rejected }}</b> PO posting ditolak ERP dan perlu
-                ditindaklanjuti.
-            </span>
-            <span class="font-medium underline underline-offset-4">Lihat</span>
-        </Link>
+            <Link
+                :href="notifications()"
+                class="flex items-center gap-3 rounded-xl border p-4 text-sm transition-colors hover:bg-muted/40"
+            >
+                <Bell class="size-5 shrink-0" aria-hidden="true" />
+                <span class="flex-1">
+                    <b class="tabular-nums">{{ formatNumber(unread) }}</b> PO
+                    baru dari sales sejak terakhir dilihat
+                </span>
+                <span class="font-medium underline underline-offset-4"
+                    >Lihat</span
+                >
+            </Link>
+            <Link
+                :href="recap()"
+                class="flex items-center gap-3 rounded-xl border p-4 text-sm transition-colors hover:bg-muted/40"
+            >
+                <LayoutList class="size-5 shrink-0" aria-hidden="true" />
+                <span class="flex-1"
+                    >Rekap per produk untuk diproses di ERP</span
+                >
+                <span class="font-medium underline underline-offset-4"
+                    >Buka rekap</span
+                >
+            </Link>
+        </section>
 
-        <div class="grid gap-6 lg:grid-cols-2">
-            <Card v-if="can.approve_orders">
-                <CardHeader>
-                    <CardTitle class="flex items-center gap-2 text-base">
-                        <ClipboardCheck class="size-4" aria-hidden="true" />
-                        Menunggu persetujuan
-                    </CardTitle>
-                </CardHeader>
-                <CardContent>
-                    <EmptyState
-                        v-if="pending.length === 0"
-                        title="Tidak ada PO menunggu"
-                        description="Semua PO aktif sudah diproses."
-                        class="py-6"
-                    />
-                    <ul v-else class="divide-y">
-                        <li v-for="order in pending" :key="order.ulid">
-                            <Link
-                                :href="show(order.ulid)"
-                                class="flex items-center justify-between gap-3 py-2.5 hover:underline"
-                            >
-                                <span class="min-w-0">
-                                    <span class="block font-medium">
-                                        {{ order.number }}
-                                        <Zap
-                                            v-if="order.is_urgent"
-                                            class="inline size-3.5 text-orange-600"
-                                            aria-label="Patas"
-                                        />
-                                    </span>
+        <Card>
+            <CardHeader>
+                <CardTitle class="text-base">PO terbaru</CardTitle>
+            </CardHeader>
+            <CardContent>
+                <EmptyState
+                    v-if="recent.length === 0"
+                    title="Belum ada PO"
+                    description="PO yang dibuat akan tampil di sini."
+                    class="py-6"
+                />
+                <ul v-else class="divide-y">
+                    <li v-for="order in recent" :key="order.id">
+                        <Link
+                            :href="show(order.id)"
+                            class="flex items-center justify-between gap-3 py-2.5"
+                        >
+                            <span class="min-w-0">
+                                <span class="block font-medium hover:underline"
+                                    >PO {{ order.number }} ·
+                                    {{
+                                        splitProductLabel(order.product_label)
+                                            .main
+                                    }}
                                     <span
-                                        class="block truncate text-xs text-muted-foreground"
-                                    >
-                                        {{ order.salesman_code }} ·
-                                        {{
-                                            splitProductLabel(
-                                                order.product_label,
-                                            ).main
-                                        }}
-                                        {{
+                                        class="text-red-600 dark:text-red-400"
+                                        >{{
                                             splitProductLabel(
                                                 order.product_label,
                                             ).size
-                                        }}
-                                    </span>
-                                </span>
-                                <span class="text-sm font-semibold tabular-nums"
-                                    >{{
-                                        formatNumber(order.total_qty)
-                                    }}
-                                    pcs</span
+                                        }}</span
+                                    ></span
                                 >
-                            </Link>
-                        </li>
-                    </ul>
-                </CardContent>
-            </Card>
-
-            <Card :class="!can.approve_orders && 'lg:col-span-2'">
-                <CardHeader>
-                    <CardTitle class="text-base">PO terbaru</CardTitle>
-                </CardHeader>
-                <CardContent>
-                    <EmptyState
-                        v-if="recent.length === 0"
-                        title="Belum ada PO"
-                        description="PO yang dibuat akan tampil di sini."
-                        class="py-6"
-                    />
-                    <ul v-else class="divide-y">
-                        <li v-for="order in recent" :key="order.ulid">
-                            <Link
-                                :href="show(order.ulid)"
-                                class="flex items-center justify-between gap-3 py-2.5"
-                            >
-                                <span class="min-w-0">
-                                    <span
-                                        class="block font-medium hover:underline"
-                                        >{{ order.number }}</span
-                                    >
-                                    <span
-                                        class="block truncate text-xs text-muted-foreground"
-                                    >
-                                        {{ formatDate(order.trans_date) }} ·
-                                        {{ order.salesman_code }} ·
-                                        {{ order.product_label }}
-                                    </span>
-                                </span>
                                 <span
-                                    class="flex shrink-0 flex-col items-end gap-1"
+                                    class="block truncate text-xs text-muted-foreground"
                                 >
-                                    <StatusBadge
-                                        :status="order.status"
-                                        :label="order.status_label"
-                                    />
-                                    <ErpStatusBadge
-                                        :status="order.erp_status"
-                                        :label="order.erp_status_label"
-                                    />
+                                    {{ formatDateTime(order.created_at) }} ·
+                                    {{ order.salesman_code }} ·
+                                    {{ order.customer_label }}
                                 </span>
-                            </Link>
-                        </li>
-                    </ul>
-                </CardContent>
-            </Card>
-        </div>
+                            </span>
+                            <span
+                                class="shrink-0 text-sm font-semibold tabular-nums"
+                                >{{ formatNumber(order.total_qty) }} pcs</span
+                            >
+                        </Link>
+                    </li>
+                </ul>
+            </CardContent>
+        </Card>
     </div>
 </template>

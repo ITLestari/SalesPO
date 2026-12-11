@@ -1,14 +1,9 @@
 <script setup lang="ts">
-import { Form, Head, usePage } from '@inertiajs/vue3';
-import { ShieldAlert } from '@lucide/vue';
-import { computed } from 'vue';
+import { Form, Head } from '@inertiajs/vue3';
+import { Info } from '@lucide/vue';
 import SecurityController from '@/actions/App/Http/Controllers/Settings/SecurityController';
 import Heading from '@/components/Heading.vue';
 import InputError from '@/components/InputError.vue';
-import type { Props as ManagePasskeysProps } from '@/components/ManagePasskeys.vue';
-import ManagePasskeys from '@/components/ManagePasskeys.vue';
-import type { Props as ManageTwoFactorProps } from '@/components/ManageTwoFactor.vue';
-import ManageTwoFactor from '@/components/ManageTwoFactor.vue';
 import PasswordInput from '@/components/PasswordInput.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -16,13 +11,14 @@ import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
 import { edit } from '@/routes/security';
 
-// oxfmt-ignore
-type Props = {
+/**
+ * Ganti kata sandi akun (kolom user.Password). Autentikasi dua faktor & passkey
+ * ditunda karena tabel user tidak punya kolom untuk menyimpannya (ADR-0007).
+ */
+const props = defineProps<{
     passwordRules: string;
-} & ManagePasskeysProps &
-    ManageTwoFactorProps;
-
-const props = defineProps<Props>();
+    passwordMax: number;
+}>();
 
 defineOptions({
     layout: {
@@ -34,11 +30,6 @@ defineOptions({
         ],
     },
 });
-
-const page = usePage();
-const mustEnableTwoFactor = computed(
-    () => page.props.auth.user.requires_two_factor && !props.twoFactorEnabled,
-);
 </script>
 
 <template>
@@ -46,21 +37,11 @@ const mustEnableTwoFactor = computed(
 
     <h1 class="sr-only">Keamanan akun</h1>
 
-    <Alert v-if="mustEnableTwoFactor" variant="destructive">
-        <ShieldAlert />
-        <AlertTitle>2FA wajib untuk peran Anda</AlertTitle>
-        <AlertDescription>
-            Peran {{ page.props.auth.user.role_label }} wajib mengaktifkan
-            autentikasi dua faktor sebelum memakai SalesPO. Aktifkan di bagian
-            “Autentikasi dua faktor” di bawah.
-        </AlertDescription>
-    </Alert>
-
     <div class="space-y-6">
         <Heading
             variant="small"
             title="Ubah kata sandi"
-            description="Gunakan kata sandi panjang dan unik agar akun tetap aman."
+            :description="`Gunakan kata sandi yang sulit ditebak, maksimal ${props.passwordMax} karakter. Sesi di perangkat lain akan keluar otomatis.`"
         />
 
         <Form
@@ -85,6 +66,7 @@ const mustEnableTwoFactor = computed(
                     class="mt-1 block w-full"
                     autocomplete="current-password"
                     placeholder="Kata sandi saat ini"
+                    :aria-invalid="errors.current_password ? 'true' : undefined"
                 />
                 <InputError :message="errors.current_password" />
             </div>
@@ -97,7 +79,9 @@ const mustEnableTwoFactor = computed(
                     class="mt-1 block w-full"
                     autocomplete="new-password"
                     placeholder="Kata sandi baru"
+                    :maxlength="props.passwordMax"
                     :passwordrules="props.passwordRules"
+                    :aria-invalid="errors.password ? 'true' : undefined"
                 />
                 <InputError :message="errors.password" />
             </div>
@@ -112,7 +96,11 @@ const mustEnableTwoFactor = computed(
                     class="mt-1 block w-full"
                     autocomplete="new-password"
                     placeholder="Ulangi kata sandi baru"
+                    :maxlength="props.passwordMax"
                     :passwordrules="props.passwordRules"
+                    :aria-invalid="
+                        errors.password_confirmation ? 'true' : undefined
+                    "
                 />
                 <InputError :message="errors.password_confirmation" />
             </div>
@@ -129,14 +117,13 @@ const mustEnableTwoFactor = computed(
         </Form>
     </div>
 
-    <ManageTwoFactor
-        :canManageTwoFactor="canManageTwoFactor"
-        :requiresConfirmation="requiresConfirmation"
-        :twoFactorEnabled="twoFactorEnabled"
-    />
-
-    <ManagePasskeys
-        :canManagePasskeys="canManagePasskeys"
-        :passkeys="passkeys"
-    />
+    <Alert>
+        <Info />
+        <AlertTitle>Autentikasi dua faktor belum tersedia</AlertTitle>
+        <AlertDescription>
+            Struktur tabel user saat ini belum memiliki kolom untuk menyimpan
+            2FA atau passkey. Jaga kerahasiaan kata sandi dan keluar dari
+            perangkat bersama setelah dipakai.
+        </AlertDescription>
+    </Alert>
 </template>

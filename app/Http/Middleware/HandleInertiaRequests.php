@@ -2,8 +2,8 @@
 
 namespace App\Http\Middleware;
 
-use App\Enums\UserRole;
 use App\Models\User;
+use App\Support\OrderNotifications;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -31,7 +31,7 @@ class HandleInertiaRequests extends Middleware
     /**
      * Define the props that are shared by default.
      *
-     * Data pengguna dibatasi pada field yang dibutuhkan UI (ID internal tidak dikirim).
+     * Data pengguna dibatasi pada field yang dibutuhkan UI; kata sandi tidak pernah dikirim.
      *
      * @see https://inertiajs.com/shared-data
      *
@@ -40,32 +40,28 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
+        $role = $user instanceof User ? $user->role() : null;
 
         return [
             ...parent::share($request),
             'name' => config('app.name'),
             'auth' => [
                 'user' => $user instanceof User ? [
-                    'ulid' => $user->ulid,
-                    'name' => $user->name,
-                    'username' => $user->username,
-                    'email' => $user->email,
-                    'avatar' => null,
-                    'role' => $user->role->value,
-                    'role_label' => $user->role->label(),
-                    'employee_id' => $user->employee_id,
-                    'two_factor_enabled' => $user->hasConfirmedTwoFactor(),
-                    'requires_two_factor' => $user->requiresTwoFactor() && (bool) config('security.enforce_two_factor', true),
+                    'id' => (string) $user->ID,
+                    'username' => $user->SW,
+                    'name' => $user->SW,
+                    'role' => $role?->value,
+                    'role_label' => $role?->label(),
                 ] : null,
                 'can' => $user instanceof User ? [
-                    'create_orders' => $user->canManageAllOrders() || $user->employee_id !== null,
+                    'create_orders' => $role !== null,
                     'manage_all_orders' => $user->canManageAllOrders(),
-                    'approve_orders' => $user->hasRole(UserRole::Mpc, UserRole::Admin),
+                    'view_recap' => $user->canManageAllOrders(),
                     'admin' => $user->isAdmin(),
                 ] : null,
             ],
             'notifications' => fn (): array => [
-                'unread' => $user instanceof User ? $user->unreadNotifications()->count() : 0,
+                'unread' => $user instanceof User ? OrderNotifications::unreadCount($user) : 0,
             ],
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
         ];

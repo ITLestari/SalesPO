@@ -91,7 +91,7 @@ function choose(product: CatalogProduct): void {
             <DialogHeader>
                 <DialogTitle>Pilih produk</DialogTitle>
                 <DialogDescription>
-                    Cari kode kategori, nomor seri, atau ukuran — mis.
+                    Cari nama produk, ID produk, atau nomor seri — mis.
                     <span class="font-medium">GRKT 10417</span> atau
                     <span class="font-medium">P175</span>.
                 </DialogDescription>
@@ -107,7 +107,7 @@ function choose(product: CatalogProduct): void {
                     v-focus
                     type="search"
                     class="h-10 pl-8"
-                    placeholder="Ketik kode produk…"
+                    placeholder="Ketik nama atau ID produk…"
                     aria-label="Cari produk"
                     autocomplete="off"
                     enterkeyhint="search"
@@ -169,7 +169,7 @@ function choose(product: CatalogProduct): void {
                 </p>
 
                 <ul v-else class="divide-y rounded-lg border" role="list">
-                    <li v-for="product in results" :key="product.key">
+                    <li v-for="product in results" :key="product.id">
                         <button
                             type="button"
                             class="w-full px-3 py-2.5 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
@@ -178,12 +178,9 @@ function choose(product: CatalogProduct): void {
                             <ProductCard
                                 compact
                                 :label="product.label"
+                                :product-id="product.id"
                                 :photo-url="product.photo_url"
-                                :weight-min="product.weight_min"
-                                :weight-max="product.weight_max"
-                                :is-dc="product.is_dc"
-                                :platform-tray="product.platform_tray"
-                                :min-order="product.min_order"
+                                :platform="product.platform"
                             />
                         </button>
                     </li>

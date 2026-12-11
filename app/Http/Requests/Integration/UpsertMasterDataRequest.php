@@ -6,7 +6,8 @@ use App\Actions\MasterData\MasterEntities;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
- * Batch master data dari konektor ERP. Aturan per kolom diambil dari model cermin entitas.
+ * Batch master data dari konektor ERP. Aturan per kolom mengikuti struktur tabel pengguna
+ * (MasterEntities::rules()).
  */
 class UpsertMasterDataRequest extends FormRequest
 {
@@ -21,23 +22,22 @@ class UpsertMasterDataRequest extends FormRequest
      */
     public function rules(): array
     {
-        $class = MasterEntities::modelFor((string) $this->route('entity'));
-        $primaryKey = (new $class)->getKeyName();
+        $entity = (string) $this->route('entity');
         $limit = (int) config('integration.master_batch_limit', 1000);
 
         $rules = [
             'batch_id' => ['required', 'string', 'min:8', 'max:64', 'regex:/^[A-Za-z0-9._:-]+$/'],
             'items' => ['present', 'array', 'max:'.$limit],
-            'items.*' => ['array'],
+            'items.*' => ['array:'.implode(',', MasterEntities::columns($entity))],
             'deleted_ids' => ['sometimes', 'array', 'max:'.$limit],
-            'deleted_ids.*' => ['integer', 'min:0'],
+            'deleted_ids.*' => ['integer', 'min:1', 'max:2147483647'],
         ];
 
-        foreach ($class::syncRules() as $column => $columnRules) {
+        foreach (MasterEntities::rules($entity) as $column => $columnRules) {
             $rules["items.*.$column"] = $columnRules;
         }
 
-        $rules["items.*.$primaryKey"] = [...(array) $rules["items.*.$primaryKey"], 'distinct'];
+        $rules['items.*.ID'] = [...(array) $rules['items.*.ID'], 'distinct'];
 
         return $rules;
     }

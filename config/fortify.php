@@ -1,7 +1,5 @@
 <?php
 
-use Laravel\Fortify\Features;
-
 return [
 
     /*
@@ -60,7 +58,8 @@ return [
     |
     */
 
-    'lowercase_usernames' => true,
+    // SW dibandingkan tanpa membedakan huruf besar/kecil oleh collation database; input tidak diubah.
+    'lowercase_usernames' => false,
 
     /*
     |--------------------------------------------------------------------------
@@ -116,8 +115,6 @@ return [
 
     'limiters' => [
         'login' => 'login',
-        'two-factor' => 'two-factor',
-        'passkeys' => 'passkeys',
     ],
 
     /*
@@ -135,22 +132,6 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Passkeys
-    |--------------------------------------------------------------------------
-    |
-    | These settings configure Fortify's passkey (WebAuthn) support.
-    |
-    */
-
-    'passkeys' => [
-        'relying_party_id' => parse_url(config('app.url'), PHP_URL_HOST),
-        'allowed_origins' => [config('app.url')],
-        'user_handle_secret' => env('PASSKEYS_USER_HANDLE_SECRET', config('app.key')),
-        'timeout' => 60000,
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
     | Features
     |--------------------------------------------------------------------------
     |
@@ -161,17 +142,9 @@ return [
     */
 
     'features' => [
-        // Registrasi publik dimatikan: akun dibuat oleh Admin (ADR-0004).
-        Features::resetPasswords(),
-        // Verifikasi email dimatikan: akun internal dibuat Admin (ADR-0004).
-        Features::twoFactorAuthentication([
-            'confirm' => true,
-            'confirmPassword' => true,
-            // 'window' => 0
-        ]),
-        Features::passkeys([
-            'confirmPassword' => true,
-        ]),
+        // Semua fitur opsional Fortify dimatikan (ADR-0007): registrasi publik (akun dibuat Admin),
+        // reset kata sandi lewat email, verifikasi email, 2FA, dan passkey membutuhkan kolom/tabel
+        // yang tidak ada di database pengguna. 2FA ditunda sampai ada tempat penyimpanan rahasianya.
     ],
 
 ];

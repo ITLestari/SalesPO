@@ -8,10 +8,7 @@ use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
-use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Support\Str;
-use Laravel\Fortify\Events\TwoFactorAuthenticationConfirmed;
-use Laravel\Fortify\Events\TwoFactorAuthenticationDisabled;
 use Laravel\Fortify\Fortify;
 
 /**
@@ -22,14 +19,9 @@ class RecordAuthenticationActivity
 {
     public function handleLogin(Login $event): void
     {
-        if (! $event->user instanceof User) {
-            return;
+        if ($event->user instanceof User) {
+            AuditTrail::record('auth.login', $event->user, user: $event->user);
         }
-
-        // Tanpa menyentuh updated_at.
-        User::query()->whereKey($event->user->id)->update(['last_login_at' => now()]);
-
-        AuditTrail::record('auth.login', $event->user, metadata: ['remember' => $event->remember], user: $event->user);
     }
 
     public function handleFailed(Failed $event): void
@@ -51,22 +43,5 @@ class RecordAuthenticationActivity
         if ($event->user instanceof User) {
             AuditTrail::record('auth.logout', $event->user, user: $event->user);
         }
-    }
-
-    public function handlePasswordReset(PasswordReset $event): void
-    {
-        if ($event->user instanceof User) {
-            AuditTrail::record('auth.password_reset', $event->user, user: $event->user);
-        }
-    }
-
-    public function handleTwoFactorConfirmed(TwoFactorAuthenticationConfirmed $event): void
-    {
-        AuditTrail::record('auth.two_factor_enabled', $event->user, user: $event->user);
-    }
-
-    public function handleTwoFactorDisabled(TwoFactorAuthenticationDisabled $event): void
-    {
-        AuditTrail::record('auth.two_factor_disabled', $event->user, user: $event->user);
     }
 }

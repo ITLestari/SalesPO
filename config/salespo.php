@@ -5,79 +5,88 @@
 | Konfigurasi bisnis SalesPO
 |--------------------------------------------------------------------------
 |
-| Nilai di sini menyelaraskan SalesPO dengan ERP (lihat docs/erp-knowledge)
-| dan formulir kertas DokumenOrder. Ubah lewat .env bila diperlukan.
+| SalesPO memakai PERSIS 6 tabel milik pengguna (Doc/StrukturDB.md): user,
+| permission, customer, product, productorder, productorderitem. SalesPO tidak
+| menjalankan DDL apa pun di database tersebut (ADR-0007). Ubah lewat .env.
 |
 */
 
 return [
 
+    'roles' => [
+        // Peran ditentukan oleh permission.Type milik user (user.Permission → permission.ID).
+        // Kode lain berarti pengguna tidak punya akses ke SalesPO.
+        'sales' => (string) env('SALESPO_PERMISSION_TYPE_SALES', 'S'),
+        'mpc' => (string) env('SALESPO_PERMISSION_TYPE_MPC', 'M'),
+        'admin' => (string) env('SALESPO_PERMISSION_TYPE_ADMIN', 'A'),
+
+        // Opsional: bila tabel permission juga dipakai aplikasi lain, isi dengan nilai
+        // permission.Module khusus SalesPO (mis. "SalesPO") agar hak akses aplikasi lain
+        // tidak ikut memberi akses ke SalesPO. Kosong = Module tidak diperiksa.
+        'module' => env('SALESPO_PERMISSION_MODULE') ?: null,
+    ],
+
     'order' => [
-        // Kolom kadar pada grid order, urut seperti formulir kertas:
-        // 6K (1), 8K (3), 8KP (13), 16K (4), 17K (5), 17KP (6) = productcarat.ID ERP.
-        'carat_ids' => array_values(array_filter(array_map(
-            'intval',
-            explode(',', (string) env('SALESPO_ORDER_CARAT_IDS', '1,3,13,4,5,6')),
-        ))),
-
-        // Warna penanda kadar, sama dengan ERP (FormOrderProduksiDCController): ID kadar => hex.
-        'carat_colors' => [
-            1 => '#0000FF',
-            3 => '#00FF00',
-            13 => '#CFB370',
-            4 => '#FF0000',
-            5 => '#FF6E01',
-            6 => '#FF00FF',
+        // Kolom kadar = kolom productorderitem (Carat6K, Carat8K, Carat16K, Carat17K), urut seperti
+        // formulir kertas. Warna penanda sama dengan ERP.
+        'carats' => [
+            6 => '#0000FF',
+            8 => '#00FF00',
+            16 => '#FF0000',
+            17 => '#FF6E01',
         ],
-        'carat_default_color' => '#808080',
-
-        // Tanggal kebutuhan default = Tanggal + N bulan (selaras ERP: RequireDate = TransDate + 1 bulan).
-        'require_date_months' => (int) env('SALESPO_REQUIRE_DATE_MONTHS', 1),
-
-        // Tanggal order boleh mundur maksimal N hari (draf offline yang baru terkirim).
-        'max_backdate_days' => (int) env('SALESPO_MAX_BACKDATE_DAYS', 30),
 
         // Batas qty per sel grid (pengaman input).
         'max_qty_per_cell' => (int) env('SALESPO_MAX_QTY_PER_CELL', 9999),
 
-        // Batas jumlah baris customer per PO.
+        // Batas jumlah baris customer per kiriman (satu baris = satu productorder).
         'max_lines' => 200,
 
-        // shorttext.Type untuk master Warna Sepuh di ERP.
-        'sepuh_type' => 'Sepuh Variation',
-
-        // Kode tampilan baris stok (customer_id = 0).
+        // Baris stok memakai productorderitem.Customer = 0.
         'stock_code' => 'STOK',
 
-        // Prefix nomor PO SalesPO (berbeda dari ID Form Order ERP "YYMM####").
-        'number_prefix' => env('SALESPO_NUMBER_PREFIX', 'PO'),
-
         'per_page' => 20,
+
+        // Kunci idempotensi kiriman PO (client_key dari perangkat) disimpan di cache selama N hari
+        // agar kiriman ulang dari antrean offline tidak membuat PO ganda.
+        'idempotency_days' => (int) env('SALESPO_IDEMPOTENCY_DAYS', 30),
+    ],
+
+    'product' => [
+        // Nilai product.Active untuk produk yang boleh dipesan (ERP memakai 'Y').
+        'active_value' => (string) env('SALESPO_PRODUCT_ACTIVE_VALUE', 'Y'),
     ],
 
     'catalog' => [
         // Ukuran halaman sinkronisasi katalog ke perangkat.
         'page_size' => 500,
 
-        // Baris yang diubah < N detik terakhir ditahan sampai sinkron berikutnya
-        // agar kursor (updated_at, id) tidak melompati transaksi yang belum commit.
-        'sync_margin_seconds' => (int) env('SALESPO_CATALOG_SYNC_MARGIN', 5),
-
-        // Kode ukuran "tanpa ukuran" di ERP (designsize.SW).
-        'no_size_codes' => ['000', ''],
+        // Versi katalog (hash isi tabel product) di-cache selama N detik.
+        'version_ttl_seconds' => (int) env('SALESPO_CATALOG_VERSION_TTL', 300),
     ],
 
     'photos' => [
-        // Foto produk disimpan di luar folder public dan disajikan lewat controller ber-auth.
+        // Foto produk = berkas {product.ID}.jpg|png|webp di disk privat (tanpa kolom database),
+        // disajikan lewat controller ber-auth.
         'disk' => env('SALESPO_PHOTO_DISK', 'local'),
         'directory' => 'product-photos',
         'max_kb' => (int) env('SALESPO_PHOTO_MAX_KB', 2048),
         'mimes' => ['image/jpeg', 'image/png', 'image/webp'],
     ],
 
-    'audit' => [
-        // Masa simpan audit log (hari) sebelum dipangkas oleh `model:prune`.
-        'retention_days' => (int) env('SALESPO_AUDIT_RETENTION_DAYS', 730),
+    'password' => [
+        // user.Password varchar(20) menyimpan kata sandi TEKS BIASA (keputusan pemilik, ADR-0007).
+        // Batas atas mengikuti panjang kolom.
+        'min' => (int) env('SALESPO_PASSWORD_MIN', 8),
+        'max' => 20,
     ],
+
+    'notifications' => [
+        // Penanda "PO terakhir yang sudah dilihat" MPC/Admin disimpan di cache (tanpa tabel).
+        'marker_days' => 365,
+    ],
+
+    // Audit log: berkas storage/logs/audit-YYYY-MM-DD.log, lihat channel "audit" di config/logging.php
+    // (retensi SALESPO_AUDIT_RETENTION_DAYS).
 
 ];

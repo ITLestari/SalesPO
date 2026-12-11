@@ -2,125 +2,72 @@
 
 namespace App\Actions\Orders;
 
-use App\Enums\OrderPurpose;
-use App\Models\CatalogItem;
-use App\Models\Erp\Customer;
-use App\Models\Erp\Employee;
-use App\Models\Erp\ShortText;
-use App\Models\PurchaseOrder;
-use App\Models\PurchaseOrderItem;
+use App\Enums\UserRole;
+use App\Models\Customer;
+use App\Models\Product;
+use App\Models\ProductOrderItem;
 use App\Models\User;
 use App\Support\OrderCarats;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Aturan bisnis + normalisasi input grid PO (customer × kadar) menjadi header & baris.
+ * Aturan bisnis + normalisasi input grid PO (customer × kadar).
  *
- * Validasi bentuk data ada di Form Request; di sini validasi yang butuh data master:
- * salesman aktif, produk aktif, customer milik salesman, kadar tersedia, warna sepuh valid,
- * dan minimal satu qty > 0.
+ * Validasi bentuk data ada di Form Request; di sini validasi yang butuh data tabel:
+ * salesman berperan Sales, produk aktif, customer milik salesman (customer.Salesman = user.ID),
+ * dan minimal satu qty > 0. Baris tanpa qty diabaikan.
+ *
+ * @phpstan-type OrderLine array{customer_id: int, qty: array<int, int>}
+ * @phpstan-type PreparedOrder array{salesman: User, product: Product, customers: Collection<int, Customer>, lines: list<OrderLine>}
  */
 final class PrepareOrderData
 {
     /**
      * @param  array<string, mixed>  $input
-     * @return array{header: array<string, mixed>, items: list<array<string, mixed>>, total_qty: int}
+     * @return PreparedOrder
      *
      * @throws ValidationException
      */
-    public function handle(User $actor, array $input, ?PurchaseOrder $existing = null): array
+    public function handle(User $actor, array $input): array
     {
-        $salesman = $this->resolveSalesman($actor, $input, $existing);
-        $catalog = $this->resolveCatalog($input, $existing);
+        $salesman = $this->resolveSalesman($actor, $input);
+        $product = $this->resolveProduct($input);
 
-        $orderCaratIds = OrderCarats::ids();
-        $caratCodes = OrderCarats::codes();
-        $availableCaratIds = array_values(array_intersect($orderCaratIds, $catalog->availableCaratIds()));
-
-        /** @var list<array<string, mixed>> $lines */
-        $lines = array_values((array) ($input['lines'] ?? []));
+        /** @var list<array<string, mixed>> $rawLines */
+        $rawLines = array_values((array) ($input['lines'] ?? []));
 
         $customerIds = array_values(array_unique(array_filter(
-            array_map(fn (array $line): int => (int) $line['customer_id'], $lines),
+            array_map(fn (array $line): int => (int) $line['customer_id'], $rawLines),
         )));
-        $customers = Customer::query()->active()
+
+        /** @var Collection<int, Customer> $customers */
+        $customers = Customer::query()
             ->whereKey($customerIds)
             ->where('Salesman', $salesman->ID)
-            ->get(['ID', 'SW'])
-            ->keyBy('ID');
-
-        $sepuhIds = array_values(array_unique(array_filter(
-            array_map(fn (array $line): int => (int) ($line['sepuh_id'] ?? 0), $lines),
-        )));
-        $sepuhOptions = ShortText::query()->sepuh()->active()
-            ->whereKey($sepuhIds)
-            ->get(['ID', 'Description'])
+            ->get(['ID', 'Description', 'Salesman'])
             ->keyBy('ID');
 
         $errors = [];
-        $items = [];
-        $total = 0;
-        $stockCode = (string) config('salespo.order.stock_code', 'STOK');
+        $lines = [];
 
-        foreach ($lines as $index => $line) {
+        foreach ($rawLines as $index => $line) {
             $customerId = (int) $line['customer_id'];
-            $customer = $customers->get($customerId);
 
-            if ($customerId !== PurchaseOrderItem::STOCK_CUSTOMER_ID && $customer === null) {
-                $errors["lines.$index.customer_id"] = "Customer tidak terdaftar untuk salesman {$salesman->SW} atau sudah tidak aktif.";
+            if ($customerId !== ProductOrderItem::STOCK_CUSTOMER_ID && ! $customers->has($customerId)) {
+                $errors["lines.$index.customer_id"] = "Customer tidak terdaftar untuk salesman {$salesman->SW}.";
 
                 continue;
             }
 
-            $sepuhId = isset($line['sepuh_id']) ? (int) $line['sepuh_id'] : null;
-            $sepuh = $sepuhId !== null ? $sepuhOptions->get($sepuhId) : null;
+            $quantities = self::quantities((array) ($line['qty'] ?? []));
 
-            if ($sepuhId !== null && $sepuh === null) {
-                $errors["lines.$index.sepuh_id"] = 'Warna sepuh tidak ditemukan atau sudah tidak aktif.';
-            }
-
-            /** @var array<int|string, int|string|null> $quantities */
-            $quantities = (array) ($line['qty'] ?? []);
-
-            foreach (array_keys($quantities) as $caratKey) {
-                if (! in_array((int) $caratKey, $orderCaratIds, true)) {
-                    $errors["lines.$index.qty.$caratKey"] = 'Kolom kadar tidak dikenal.';
-                }
-            }
-
-            // Urutan baris mengikuti urutan kolom kadar formulir kertas.
-            foreach ($orderCaratIds as $caratId) {
-                $qty = (int) ($quantities[$caratId] ?? $quantities[(string) $caratId] ?? 0);
-
-                if ($qty <= 0) {
-                    continue;
-                }
-
-                if (! in_array($caratId, $availableCaratIds, true)) {
-                    $errors["lines.$index.qty.$caratId"] = 'Kadar '.($caratCodes[$caratId] ?? $caratId).' belum tersedia untuk produk ini.';
-
-                    continue;
-                }
-
-                $items[] = [
-                    'ordinal' => count($items) + 1,
-                    'customer_id' => $customerId,
-                    'customer_code' => $customer !== null ? $customer->SW : $stockCode,
-                    'purpose' => $customer !== null ? OrderPurpose::Customer : OrderPurpose::Stock,
-                    'carat_id' => $caratId,
-                    'carat_code' => $caratCodes[$caratId] ?? (string) $caratId,
-                    'product_id' => $catalog->resolveProductId($caratId, $sepuhId),
-                    'qty' => $qty,
-                    'sepuh_id' => $sepuh?->ID,
-                    'sepuh_label' => $sepuh?->Description,
-                    'note' => isset($line['note']) && $line['note'] !== '' ? (string) $line['note'] : null,
-                ];
-
-                $total += $qty;
+            if (array_sum($quantities) > 0) {
+                $lines[] = ['customer_id' => $customerId, 'qty' => $quantities];
             }
         }
 
-        if ($errors === [] && $total === 0) {
+        if ($errors === [] && $lines === []) {
             $errors['lines'] = 'Isi minimal satu jumlah order (qty lebih dari 0).';
         }
 
@@ -129,46 +76,51 @@ final class PrepareOrderData
         }
 
         return [
-            'header' => [
-                'salesman_id' => $salesman->ID,
-                'salesman_code' => $salesman->SW,
-                'product_model' => $catalog->product_model,
-                'product_serial_no' => $catalog->serial_no,
-                'product_var_size' => $catalog->var_size,
-                'product_label' => $catalog->label,
-                'product_photo' => $catalog->photo,
-                'product_weight_min' => $catalog->weight_min,
-                'product_weight_max' => $catalog->weight_max,
-                'product_is_dc' => $catalog->is_dc,
-                'platform_tray' => $catalog->platform_tray,
-                'min_order' => $catalog->min_order,
-                'trans_date' => (string) $input['trans_date'],
-                'require_date' => (string) $input['require_date'],
-                'is_urgent' => (bool) ($input['is_urgent'] ?? false),
-                'note' => isset($input['note']) && $input['note'] !== '' ? (string) $input['note'] : null,
-            ],
-            'items' => $items,
-            'total_qty' => $total,
+            'salesman' => $salesman,
+            'product' => $product,
+            'customers' => $customers,
+            'lines' => $lines,
         ];
+    }
+
+    /**
+     * Qty per kadar (6, 8, 16, 17); nilai kosong = 0.
+     *
+     * @param  array<int|string, mixed>  $input
+     * @return array<int, int>
+     */
+    public static function quantities(array $input): array
+    {
+        $quantities = [];
+
+        foreach (OrderCarats::ids() as $carat) {
+            $quantities[$carat] = max(0, (int) ($input[$carat] ?? $input[(string) $carat] ?? 0));
+        }
+
+        return $quantities;
     }
 
     /**
      * @param  array<string, mixed>  $input
      */
-    private function resolveSalesman(User $actor, array $input, ?PurchaseOrder $existing): Employee
+    private function resolveSalesman(User $actor, array $input): User
     {
-        $salesmanId = match (true) {
-            $existing !== null => $existing->salesman_id,
-            $actor->canManageAllOrders() => (int) ($input['salesman_id'] ?? 0),
-            default => (int) $actor->employee_id,
-        };
+        if (! $actor->canManageAllOrders()) {
+            if (! $actor->isSales()) {
+                throw ValidationException::withMessages(['salesman_id' => 'Akun Anda bukan salesman.']);
+            }
 
-        $salesman = Employee::query()->find($salesmanId);
+            return $actor;
+        }
 
-        // PO lama tetap boleh diubah walau salesman kemudian dinonaktifkan di ERP.
-        if ($salesman === null || ($existing === null && $salesman->Active !== 'Y')) {
+        $salesman = User::query()
+            ->withRole(UserRole::Sales)
+            ->whereKey((int) ($input['salesman_id'] ?? 0))
+            ->first(['ID', 'SW', 'Permission']);
+
+        if ($salesman === null) {
             throw ValidationException::withMessages([
-                'salesman_id' => 'Salesman (ADMIN) tidak ditemukan atau sudah tidak aktif di ERP.',
+                'salesman_id' => 'Salesman (ADMIN) tidak ditemukan atau tidak berperan Sales.',
             ]);
         }
 
@@ -178,20 +130,16 @@ final class PrepareOrderData
     /**
      * @param  array<string, mixed>  $input
      */
-    private function resolveCatalog(array $input, ?PurchaseOrder $existing): CatalogItem
+    private function resolveProduct(array $input): Product
     {
-        $key = $existing !== null
-            ? CatalogItem::makeKey($existing->product_model, $existing->product_serial_no, $existing->product_var_size)
-            : (string) ($input['catalog_key'] ?? '');
+        $product = Product::query()->find((int) ($input['product_id'] ?? 0));
 
-        $catalog = CatalogItem::query()->where('key', $key)->first();
-
-        if ($catalog === null || ($existing === null && ! $catalog->is_active)) {
+        if ($product === null || ! $product->isActive()) {
             throw ValidationException::withMessages([
-                'catalog_key' => 'Produk tidak ditemukan atau sudah tidak aktif. Sinkronkan katalog lalu pilih ulang produk.',
+                'product_id' => 'Produk tidak ditemukan atau sudah tidak aktif. Sinkronkan katalog lalu pilih ulang produk.',
             ]);
         }
 
-        return $catalog;
+        return $product;
     }
 }

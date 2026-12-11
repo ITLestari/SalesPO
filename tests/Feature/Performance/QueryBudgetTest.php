@@ -56,6 +56,18 @@ test('jumlah query halaman tidak bergantung jumlah PO', function (string $role, 
     'daftar PO (sales)' => ['sales', '/orders'],
     'daftar PO (MPC)' => ['mpc', '/orders'],
     'dashboard (MPC)' => ['mpc', '/dashboard'],
+    'dashboard (sales)' => ['sales', '/dashboard'],
     'notifikasi (MPC)' => ['mpc', '/notifications'],
-    'rekap per produk (MPC)' => ['mpc', '/recap?product='.PRODUCT_KEY],
+    'rekap per produk (MPC)' => ['mpc', '/recap?product='.PRODUCT_GRKT],
+    'data referensi (MPC)' => ['mpc', '/data/reference'],
 ]);
+
+test('jumlah query daftar pengguna tidak bergantung jumlah akun', function () {
+    $admin = adminUser();
+    $few = queriesFor($admin, '/admin/users');
+
+    User::factory()->count(10)->create();
+    User::factory()->count(3)->withoutAccess()->create();
+
+    expect(queriesFor($admin, '/admin/users'))->toBe($few);
+});

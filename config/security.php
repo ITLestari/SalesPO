@@ -12,9 +12,6 @@
 
 return [
 
-    // Wajibkan 2FA untuk peran MPC & Admin. Di production selalu aktif (dipaksa AppServiceProvider).
-    'enforce_two_factor' => (bool) env('SECURITY_ENFORCE_2FA', true),
-
     // Paksa URL https:// (aktifkan di production bila TLS diterminasi di proxy).
     'force_https' => (bool) env('SECURITY_FORCE_HTTPS', false),
 

@@ -1,10 +1,12 @@
 <?php
 
-use App\Actions\Orders\ApprovePurchaseOrder;
 use App\Actions\Orders\CreatePurchaseOrder;
-use App\Models\PurchaseOrder;
+use App\Models\Customer;
+use App\Models\Permission;
+use App\Models\Product;
+use App\Models\ProductOrder;
 use App\Models\User;
-use Database\Seeders\ErpSampleSeeder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -16,7 +18,8 @@ use Tests\TestCase;
 | Konfigurasi Pest
 |--------------------------------------------------------------------------
 |
-| Test Feature memakai SQLite in-memory (phpunit.xml) + RefreshDatabase:
+| Test Feature memakai SQLite in-memory (phpunit.xml) + RefreshDatabase dengan
+| struktur 6 tabel yang sama persis dengan database pengguna (ADR-0007):
 | tidak pernah menyentuh database MySQL pengguna maupun database ERP.
 |
 */
@@ -27,63 +30,109 @@ pest()->extend(TestCase::class)
 
 /*
 |--------------------------------------------------------------------------
-| Data uji (lihat Database\Seeders\ErpSampleSeeder)
+| Data uji (lihat seedErp())
 |--------------------------------------------------------------------------
 |
-| Salesman DIAN (101) memiliki customer BMJ (1001) & BMS (1002);
-| salesman JEJE (102) memiliki customer MRK (1010).
-| Produk "GRKT - 10417 (P175)" tersedia di kadar 6K, 8K, 8KP, 16K, 17K, 17KP.
+| permission: 1 SalesPO/A (Admin), 2 SalesPO/M (MPC), 3 SalesPO/S (Sales), 4 Gudang/X (tanpa akses)
+| user      : ADMIN (1), MPC (2), DIAN (101, Sales), JEJE (102, Sales), GUDANG (200, tanpa akses)
+| customer  : BMJ (1001) & BMS (1002) milik DIAN, MRK (1010) milik JEJE; 0 = STOK
+| product   : 5001 "GRKT - 10417 (P175)" & 5002 "CNTG - 2201" aktif, 5004 "GLG - 3106" nonaktif
+| Semua kata sandi: "password".
 |
 */
 
-const SALESMAN_DIAN = 101;
-const SALESMAN_JEJE = 102;
+const USER_ADMIN = 1;
+const USER_MPC = 2;
+const SALES_DIAN = 101;
+const SALES_JEJE = 102;
+const USER_NO_ACCESS = 200;
+const PERMISSION_SALES = 3;
+const PERMISSION_NO_ACCESS = 4;
 const CUSTOMER_BMJ = 1001;
 const CUSTOMER_BMS = 1002;
 const CUSTOMER_MRK = 1010;
-const CARAT_6K = 1;
-const CARAT_8K = 3;
-const CARAT_17K = 5;
-const CARAT_20K = 7;
-const SEPUH_KUNING = 701;
-const PRODUCT_KEY = '501-10417-175';
-const PRODUCT_KEY_LIMITED = '501-10418-160';
+const STOCK_CUSTOMER = 0;
+const PRODUCT_GRKT = 5001;
+const PRODUCT_CNTG = 5002;
+const PRODUCT_INACTIVE = 5004;
 
 const INTEGRATION_KEY_ID = 'erp-test';
 const INTEGRATION_SECRET = 'test-secret-0123456789-abcdefghijklmnop';
 
 /**
- * Isi tabel cermin ERP dengan data contoh formulir kertas + bangun katalog.
- * Foto contoh ditulis ke disk palsu, bukan ke storage proyek.
+ * Isi 6 tabel dengan data contoh formulir kertas. Foto ditulis ke disk palsu.
  */
 function seedErp(): void
 {
     Storage::fake((string) config('salespo.photos.disk'));
 
-    test()->seed(ErpSampleSeeder::class);
+    foreach ([
+        [1, 'SalesPO', 'A'],
+        [2, 'SalesPO', 'M'],
+        [3, 'SalesPO', 'S'],
+        [4, 'Gudang', 'X'],
+    ] as [$id, $module, $type]) {
+        Permission::query()->create(['ID' => $id, 'Module' => $module, 'Type' => $type]);
+    }
+
+    foreach ([
+        [USER_ADMIN, 'ADMIN', 1],
+        [USER_MPC, 'MPC', 2],
+        [SALES_DIAN, 'DIAN', 3],
+        [SALES_JEJE, 'JEJE', 3],
+        [USER_NO_ACCESS, 'GUDANG', 4],
+    ] as [$id, $sw, $permission]) {
+        User::query()->create(['ID' => $id, 'SW' => $sw, 'Password' => 'password', 'Permission' => $permission]);
+    }
+
+    foreach ([
+        [CUSTOMER_BMJ, 'BMJ', SALES_DIAN],
+        [CUSTOMER_BMS, 'BMS', SALES_DIAN],
+        [CUSTOMER_MRK, 'MRK', SALES_JEJE],
+    ] as [$id, $description, $salesman]) {
+        Customer::query()->create(['ID' => $id, 'Description' => $description, 'Salesman' => $salesman]);
+    }
+
+    foreach ([
+        [PRODUCT_GRKT, 104, 17, 'GRKT - 10417 (P175)', 'Y', 14],
+        [PRODUCT_CNTG, 22, 1, 'CNTG - 2201', 'Y', 12],
+        [PRODUCT_INACTIVE, 31, 6, 'GLG - 3106', 'N', 9],
+    ] as [$id, $model, $serialNo, $description, $active, $platform]) {
+        Product::query()->create([
+            'ID' => $id,
+            'Model' => $model,
+            'SerialNo' => $serialNo,
+            'Description' => $description,
+            'UploadDate' => '2026-10-01',
+            'Active' => $active,
+            'Platform' => $platform,
+        ]);
+    }
 }
 
-/**
- * @param  array<string, mixed>  $attributes
- */
-function salesUser(int $employeeId = SALESMAN_DIAN, array $attributes = []): User
+function salesUser(int $id = SALES_DIAN): User
 {
-    return User::factory()->sales($employeeId)->create($attributes);
+    return User::query()->findOrFail($id);
 }
 
 function mpcUser(): User
 {
-    return User::factory()->mpc()->withTwoFactor()->create();
+    return User::query()->findOrFail(USER_MPC);
 }
 
 function adminUser(): User
 {
-    return User::factory()->admin()->withTwoFactor()->create();
+    return User::query()->findOrFail(USER_ADMIN);
+}
+
+function noAccessUser(): User
+{
+    return User::query()->findOrFail(USER_NO_ACCESS);
 }
 
 /**
- * Payload PO valid untuk salesman DIAN:
- * BMJ → 6K = 2, 8K = 1 (sepuh Kuning) dan STOK → 17K = 3. Total 6.
+ * Payload form PO valid untuk salesman DIAN (produk GRKT):
+ * BMJ → 6K = 2, 8K = 1 dan STOK → 17K = 3. Menjadi 2 PO (satu per baris customer), total 6.
  *
  * @param  array<string, mixed>  $overrides
  * @return array<string, mixed>
@@ -92,50 +141,51 @@ function orderPayload(array $overrides = []): array
 {
     return array_replace([
         'client_key' => (string) Str::uuid(),
-        'catalog_key' => PRODUCT_KEY,
-        'trans_date' => today()->toDateString(),
-        'require_date' => today()->addMonth()->toDateString(),
-        'is_urgent' => false,
-        'note' => null,
+        'product_id' => PRODUCT_GRKT,
         'lines' => [
-            ['customer_id' => CUSTOMER_BMJ, 'sepuh_id' => SEPUH_KUNING, 'note' => 'Kirim cepat', 'qty' => [CARAT_6K => 2, CARAT_8K => 1]],
-            ['customer_id' => 0, 'sepuh_id' => null, 'note' => null, 'qty' => [CARAT_17K => 3]],
+            ['customer_id' => CUSTOMER_BMJ, 'qty' => [6 => 2, 8 => 1]],
+            ['customer_id' => STOCK_CUSTOMER, 'qty' => [17 => 3]],
         ],
     ], $overrides);
 }
 
 /**
- * Payload ubah PO (tanpa client_key/catalog_key; salesman & produk tidak dapat diganti).
+ * Simpan PO lewat Action (alur sama dengan endpoint).
  *
  * @param  array<string, mixed>  $overrides
- * @return array<string, mixed>
+ * @return Collection<int, ProductOrder>
  */
-function orderUpdatePayload(int $version, array $overrides = []): array
+function createOrders(User $actor, array $overrides = []): Collection
 {
-    $payload = orderPayload($overrides);
-    unset($payload['client_key'], $payload['catalog_key']);
-
-    return [...$payload, 'version' => $version];
+    return app(CreatePurchaseOrder::class)->handle($actor, orderPayload($overrides))['orders'];
 }
 
 /**
- * Buat PO berstatus A lewat Action (alur sama dengan endpoint).
+ * Satu PO: BMJ (DIAN) 6K = 2, 8K = 1, produk GRKT.
  *
  * @param  array<string, mixed>  $overrides
  */
-function createOrder(User $sales, array $overrides = []): PurchaseOrder
+function createOrder(User $actor, array $overrides = []): ProductOrder
 {
-    return app(CreatePurchaseOrder::class)->handle($sales, orderPayload($overrides))['order'];
+    $orders = createOrders($actor, array_replace([
+        'lines' => [['customer_id' => CUSTOMER_BMJ, 'qty' => [6 => 2, 8 => 1]]],
+    ], $overrides));
+
+    return $orders->firstOrFail();
 }
 
 /**
- * Buat PO lalu setujui (status P, event outbox `purchase_order.posted`).
+ * Gambar JPEG polos (untuk foto produk).
  */
-function createPostedOrder(User $sales, User $approver): PurchaseOrder
+function fakeJpeg(int $width, int $height): string
 {
-    $order = createOrder($sales);
+    $image = imagecreatetruecolor($width, $height);
+    imagefill($image, 0, 0, (int) imagecolorallocate($image, 212, 175, 55));
 
-    return app(ApprovePurchaseOrder::class)->handle($approver, $order, $order->version);
+    ob_start();
+    imagejpeg($image, null, 90);
+
+    return (string) ob_get_clean();
 }
 
 /**

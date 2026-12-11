@@ -119,7 +119,7 @@ export async function clearUserCaches(): Promise<void> {
 
 const LAST_USER_KEY = 'salespo:lastUser';
 
-/** ULID pengguna terakhir yang login di perangkat ini (pemilik cache halaman), bila ada. */
+/** ID pengguna terakhir yang login di perangkat ini (pemilik cache halaman), bila ada. */
 export function cacheOwner(): string | null {
     try {
         return window.localStorage.getItem(LAST_USER_KEY);

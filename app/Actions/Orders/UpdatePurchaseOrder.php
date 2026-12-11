@@ -2,58 +2,73 @@
 
 namespace App\Actions\Orders;
 
-use App\Models\PurchaseOrder;
+use App\Models\ProductOrder;
+use App\Models\ProductOrderItem;
 use App\Models\User;
 use App\Support\AuditTrail;
 use App\Support\OrderSnapshot;
+use App\Support\TransactionRetry;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 /**
- * Mengubah PO berstatus A dengan optimistic locking (kolom version).
- * Salesman & produk tidak dapat diganti; hanya tanggal, patas, catatan, dan grid qty.
+ * Mengubah qty per kadar sebuah PO dengan optimistic locking.
+ *
+ * Tabel tidak punya kolom versi, sehingga versi = hash isi PO (ProductOrder::version()).
+ * Bila isi sudah diubah orang lain sejak halaman dibuka → 409.
+ * Produk, salesman, customer, dan tanggal order tidak dapat diganti.
  */
 final class UpdatePurchaseOrder
 {
-    public function __construct(private readonly PrepareOrderData $prepare) {}
-
     /**
      * @param  array<string, mixed>  $input
      */
-    public function handle(User $actor, PurchaseOrder $order, array $input): PurchaseOrder
+    public function handle(User $actor, ProductOrder $order, array $input): ProductOrder
     {
-        $data = $this->prepare->handle($actor, $input, $order);
+        $quantities = PrepareOrderData::quantities((array) ($input['qty'] ?? []));
 
-        return DB::transaction(function () use ($actor, $order, $input, $data): PurchaseOrder {
-            $locked = PurchaseOrder::query()->lockForUpdate()->findOrFail($order->id);
+        if (array_sum($quantities) === 0) {
+            throw ValidationException::withMessages([
+                'qty' => 'Isi minimal satu jumlah order (qty lebih dari 0). Untuk membatalkan PO, hapus PO.',
+            ]);
+        }
 
-            if (! $locked->isEditable()) {
-                throw new ConflictHttpException("PO {$locked->number} sudah berstatus {$locked->status->label()} dan tidak dapat diubah.");
-            }
+        [$updated, $before] = DB::transaction(function () use ($order, $input, $quantities): array {
+            $locked = self::lock($order);
 
-            if ((int) $input['version'] !== $locked->version) {
+            if (! hash_equals($locked->version(), (string) $input['version'])) {
                 throw new ConflictHttpException('PO telah diubah oleh pengguna lain. Muat ulang halaman untuk melihat versi terbaru.');
             }
 
-            $before = OrderSnapshot::forAudit($locked);
+            $before = OrderSnapshot::of($locked);
 
-            $locked->fill([
-                'trans_date' => $data['header']['trans_date'],
-                'require_date' => $data['header']['require_date'],
-                'is_urgent' => $data['header']['is_urgent'],
-                'note' => $data['header']['note'],
-                'total_qty' => $data['total_qty'],
-                'version' => $locked->version + 1,
-                'updated_by' => $actor->id,
-            ])->save();
+            /** @var ProductOrderItem $item */
+            $item = $locked->item;
+            $item->fill(CreatePurchaseOrder::columns($quantities))->save();
 
-            $locked->items()->delete();
-            $locked->items()->createMany($data['items']);
-            $locked->unsetRelation('items');
+            return [$locked, $before];
+        }, TransactionRetry::ATTEMPTS);
 
-            AuditTrail::record('purchase_order.updated', $locked, $before, OrderSnapshot::forAudit($locked), user: $actor);
+        AuditTrail::record('purchase_order.updated', $updated, $before, OrderSnapshot::of($updated), user: $actor);
 
-            return $locked;
-        }, 3);
+        return $updated;
+    }
+
+    /**
+     * Kunci baris productorder & productorderitem (SELECT ... FOR UPDATE) di dalam transaksi.
+     */
+    public static function lock(ProductOrder $order): ProductOrder
+    {
+        $locked = ProductOrder::query()->lockForUpdate()->find($order->ID);
+        $item = ProductOrderItem::query()->lockForUpdate()->find($order->ID);
+
+        if ($locked === null || $item === null) {
+            throw new ConflictHttpException('PO sudah dihapus atau datanya tidak lengkap. Muat ulang halaman.');
+        }
+
+        $locked->setRelation('item', $item);
+
+        return $locked;
     }
 }

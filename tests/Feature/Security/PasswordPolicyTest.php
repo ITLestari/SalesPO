@@ -1,11 +1,20 @@
 <?php
 
+use App\Auth\PlainTextUserProvider;
 use App\Models\User;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\Rules\Password;
 
-function changePassword(User $user, string $password): TestResponse
+/*
+|--------------------------------------------------------------------------
+| Kebijakan kata sandi (user.Password varchar(20), teks biasa — ADR-0007)
+|--------------------------------------------------------------------------
+*/
+
+beforeEach(fn () => seedErp());
+
+function updatePassword(User $user, string $password): TestResponse
 {
     return test()->actingAs($user)
         ->from(route('security.edit'))
@@ -17,59 +26,79 @@ function changePassword(User $user, string $password): TestResponse
 }
 
 test('kata sandi tanpa aturan komposisi diterima (ASVS V6.2.5)', function () {
-    $user = User::factory()->create();
+    updatePassword(salesUser(), 'kuda lari di sawah')->assertSessionHasNoErrors();
 
-    changePassword($user, 'kuda lari di sawah pagi hari')->assertSessionHasNoErrors();
-
-    expect(Hash::check('kuda lari di sawah pagi hari', $user->refresh()->password))->toBeTrue();
+    expect(User::query()->whereKey(SALES_DIAN)->value('Password'))->toBe('kuda lari di sawah');
 });
 
-test('kata sandi 64 karakter diizinkan (ASVS V6.2.9)', function () {
-    $user = User::factory()->create();
+test('kata sandi 20 karakter (panjang kolom user.Password) diterima', function () {
+    updatePassword(salesUser(), str_repeat('ab', 10))->assertSessionHasNoErrors();
 
-    changePassword($user, str_repeat('ab', 32))->assertSessionHasNoErrors();
+    expect(User::query()->whereKey(SALES_DIAN)->value('Password'))->toBe(str_repeat('ab', 10));
 });
 
-test('kata sandi yang melebihi batas bcrypt ditolak, tidak dipotong diam-diam (ASVS V6.2.8)', function () {
-    $user = User::factory()->create();
+test('kata sandi lebih dari 20 karakter ditolak, tidak dipotong diam-diam', function () {
+    updatePassword(salesUser(), str_repeat('a', 21))->assertSessionHasErrors('password');
 
-    // 40 karakter "é" = 80 byte (> 72 byte batas bcrypt) walau ≤ 64 karakter.
-    changePassword($user, str_repeat('é', 40))->assertSessionHasErrors('password');
-
-    changePassword($user, str_repeat('a', 65))->assertSessionHasErrors('password');
-
-    expect(Hash::check('password', $user->refresh()->password))->toBeTrue();
+    expect(User::query()->whereKey(SALES_DIAN)->value('Password'))->toBe('password');
 });
 
-test('kebijakan production: minimal 12 karakter dan cek kata sandi bocor', function () {
-    $this->app->detectEnvironment(fn () => 'production');
+test('kata sandi multibyte dihitung per karakter dan disimpan utuh', function () {
+    updatePassword(salesUser(), 'sandiku-éèêë')->assertSessionHasNoErrors();
 
-    $rule = Password::default();
+    expect(User::query()->whereKey(SALES_DIAN)->value('Password'))->toBe('sandiku-éèêë');
+});
 
-    expect($rule->appliedRules())->toMatchArray([
-        'min' => 12,
-        'max' => 64,
+test('kata sandi kurang dari panjang minimal ditolak', function () {
+    updatePassword(salesUser(), 'pendek1')->assertSessionHasErrors('password');
+});
+
+test('kebijakan default: minimal 8, maksimal 20, tanpa aturan komposisi', function () {
+    expect(Password::default()->appliedRules())->toMatchArray([
+        'min' => 8,
+        'max' => 20,
         'mixedCase' => false,
         'letters' => false,
         'numbers' => false,
         'symbols' => false,
+        'uncompromised' => false,
+    ]);
+});
+
+test('kebijakan production: cek kata sandi bocor dan panjang minimal dari konfigurasi', function () {
+    $this->app->detectEnvironment(fn () => 'production');
+    config(['salespo.password.min' => 10]);
+
+    expect(Password::default()->appliedRules())->toMatchArray([
+        'min' => 10,
+        'max' => 20,
         'uncompromised' => true,
     ]);
 });
 
-test('"Ingat saya" dibatasi 30 hari (batas mutlak sesi, ASVS V7.3.2)', function () {
-    $user = User::factory()->create();
+test('provider autentikasi membandingkan teks biasa dengan waktu konstan dan tidak pernah meng-hash ulang', function () {
+    $provider = Auth::createUserProvider('users');
+    $user = salesUser();
 
-    $response = $this->post(route('login.store'), [
-        'username' => $user->username,
-        'password' => 'password',
-        'remember' => 'on',
-    ]);
+    expect($provider)->toBeInstanceOf(PlainTextUserProvider::class)
+        ->and($provider->retrieveByCredentials(['username' => 'dian']))->toBeInstanceOf(User::class)
+        ->and($provider->retrieveByCredentials(['username' => str_repeat('A', 11)]))->toBeNull()
+        ->and($provider->validateCredentials($user, ['password' => 'password']))->toBeTrue()
+        ->and($provider->validateCredentials($user, ['password' => 'Password']))->toBeFalse()
+        ->and($provider->validateCredentials($user, ['password' => '']))->toBeFalse()
+        ->and($provider->validateCredentials($user, []))->toBeFalse()
+        ->and($provider->retrieveByToken(SALES_DIAN, 'token'))->toBeNull();
 
-    $cookie = collect($response->headers->getCookies())
-        ->first(fn ($cookie) => str_starts_with($cookie->getName(), 'remember_web_'));
+    $provider->rehashPasswordIfRequired($user, ['password' => 'password'], force: true);
 
-    expect($cookie)->not->toBeNull()
-        ->and($cookie->getExpiresTime())->toBeBetween(now()->addDays(30)->subMinute()->getTimestamp(), now()->addDays(30)->addMinute()->getTimestamp())
-        ->and($cookie->isHttpOnly())->toBeTrue();
+    expect(User::query()->whereKey(SALES_DIAN)->value('Password'))->toBe('password');
+});
+
+test('kata sandi kosong di database tidak pernah cocok', function () {
+    User::query()->whereKey(SALES_DIAN)->update(['Password' => '']);
+
+    expect(salesUser()->passwordMatches(''))->toBeFalse();
+
+    $this->post(route('login.store'), ['username' => 'DIAN', 'password' => ''])->assertSessionHasErrors();
+    $this->assertGuest();
 });

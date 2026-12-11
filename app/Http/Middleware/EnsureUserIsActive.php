@@ -10,24 +10,28 @@ use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Mengakhiri sesi pengguna yang dinonaktifkan admin, walau sesi lamanya masih berlaku.
+ * Mengakhiri sesi pengguna yang tidak lagi punya peran SalesPO (permission.Type diubah atau
+ * baris permission dihapus), walau sesi lamanya masih berlaku. Tabel user tidak punya kolom
+ * status aktif; akses dicabut lewat permission (ADR-0007).
  */
 class EnsureUserIsActive
 {
+    private const MESSAGE = 'Akun Anda tidak memiliki akses ke SalesPO. Hubungi admin.';
+
     public function handle(Request $request, Closure $next): Response
     {
         $user = $request->user();
 
-        if ($user instanceof User && ! $user->is_active) {
+        if ($user instanceof User && ! $user->hasAccess()) {
             Auth::guard('web')->logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 
             if ($request->expectsJson()) {
-                return response()->json(['message' => 'Akun Anda dinonaktifkan. Hubungi admin.'], 401);
+                return response()->json(['message' => self::MESSAGE], 401);
             }
 
-            Inertia::flash('toast', ['type' => 'error', 'message' => 'Akun Anda dinonaktifkan. Hubungi admin.']);
+            Inertia::flash('toast', ['type' => 'error', 'message' => self::MESSAGE]);
 
             return redirect()->route('login');
         }

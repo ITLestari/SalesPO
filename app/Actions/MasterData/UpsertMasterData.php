@@ -2,29 +2,25 @@
 
 namespace App\Actions\MasterData;
 
-use App\Jobs\RebuildCatalog;
-use App\Models\Erp\DesignSize;
-use App\Models\Erp\ErpMirrorModel;
-use App\Models\Erp\MasterTray3dp;
-use App\Models\Erp\Product;
-use App\Models\Erp\ProductCarat;
-use App\Models\Erp\ProductCategory;
-use App\Models\IntegrationBatch;
 use App\Support\AuditTrail;
-use App\Support\OrderCarats;
-use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\UniqueConstraintViolationException;
+use App\Support\Catalog;
+use App\Support\TransactionRetry;
+use DateTimeInterface;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 
 /**
- * Menyimpan batch master data dari konektor ERP ke tabel cermin.
+ * Menyimpan batch master data (customer / product) dari konektor ERP ke tabel pengguna.
  *
- * - Idempoten per batch_id (kirim ulang batch yang sama = tidak ada perubahan; batch_id sama
- *   dengan isi berbeda = 409).
- * - Hanya kolom whitelist (syncColumns) yang disimpan; deteksi perubahan dengan row_hash.
- * - Hapus keras opsional lewat deleted_ids; penonaktifan normal lewat kolom Active (tombstone).
- * - Kartu katalog yang terdampak dibangun ulang oleh job RebuildCatalog.
+ * - Idempoten per batch_id: kirim ulang batch yang sama = tidak ada perubahan; batch_id sama
+ *   dengan isi berbeda = 409. Catatan batch disimpan di cache (tanpa tabel, ADR-0007).
+ * - Hanya kolom tabel pengguna yang disimpan; baris yang isinya sama tidak ditulis ulang.
+ * - Hapus permanen lewat deleted_ids. Produk sebaiknya dinonaktifkan (Active) daripada dihapus,
+ *   karena productorder lama tetap merujuk product.ID.
  */
 final class UpsertMasterData
 {
@@ -38,27 +34,35 @@ final class UpsertMasterData
     public function handle(string $entity, string $batchId, array $items, array $deletedIds, string $keyId): array
     {
         $payloadHash = hash('sha256', (string) json_encode([$entity, $items, $deletedIds]));
+        $cacheKey = 'integration:batch:'.$batchId;
 
-        if ($replay = $this->replay($batchId, $entity, $payloadHash)) {
+        if (($replay = $this->replay($cacheKey, $batchId, $entity, $payloadHash)) !== null) {
             return $replay;
         }
 
-        $class = MasterEntities::modelFor($entity);
-        $scope = new CatalogScope;
-
         try {
-            $result = DB::transaction(function () use ($class, $entity, $batchId, $items, $deletedIds, $keyId, $payloadHash, $scope): array {
-                $changed = $this->upsertRows($class, $items, $scope);
-                $deleted = $this->deleteRows($class, $deletedIds, $scope);
+            return Cache::lock($cacheKey.':lock', 120)->block(30, function () use ($entity, $batchId, $items, $deletedIds, $keyId, $payloadHash, $cacheKey): array {
+                if (($replay = $this->replay($cacheKey, $batchId, $entity, $payloadHash)) !== null) {
+                    return $replay;
+                }
 
-                IntegrationBatch::query()->create([
-                    'batch_id' => $batchId,
-                    'key_id' => $keyId,
+                $class = MasterEntities::modelFor($entity);
+                $columns = MasterEntities::columns($entity);
+
+                [$changed, $deleted] = DB::transaction(fn (): array => [
+                    $this->upsertRows($class, $columns, $items),
+                    $deletedIds === [] ? 0 : (int) $class::query()->whereKey($deletedIds)->delete(),
+                ], TransactionRetry::ATTEMPTS);
+
+                Cache::put($cacheKey, [
                     'entity' => $entity,
-                    'received' => count($items),
-                    'changed' => $changed + $deleted,
                     'payload_hash' => $payloadHash,
-                ]);
+                    'received' => count($items),
+                ], now()->addDays((int) config('integration.batch_retention_days', 90)));
+
+                if ($entity === 'product' && $changed + $deleted > 0) {
+                    Catalog::forget();
+                }
 
                 AuditTrail::record('master_data.synced', metadata: [
                     'entity' => $entity,
@@ -78,45 +82,30 @@ final class UpsertMasterData
                     'replayed' => false,
                 ];
             });
-        } catch (UniqueConstraintViolationException $exception) {
-            // Batch yang sama dikirim bersamaan: perlakukan sebagai kiriman ulang.
-            if ($replay = $this->replay($batchId, $entity, $payloadHash)) {
-                return $replay;
-            }
-
-            throw $exception;
+        } catch (LockTimeoutException) {
+            throw new ServiceUnavailableHttpException(10, 'Batch yang sama sedang diproses. Coba lagi sebentar.');
         }
-
-        if ($class === ProductCarat::class) {
-            OrderCarats::forget();
-        }
-
-        if (! $scope->isEmpty()) {
-            RebuildCatalog::dispatch($scope->keys(), $scope->models(), $scope->sizes());
-        }
-
-        return $result;
     }
 
     /**
      * @return array{batch_id: string, entity: string, received: int, changed: int, deleted: int, replayed: bool}|null
      */
-    private function replay(string $batchId, string $entity, string $payloadHash): ?array
+    private function replay(string $cacheKey, string $batchId, string $entity, string $payloadHash): ?array
     {
-        $batch = IntegrationBatch::query()->where('batch_id', $batchId)->first();
+        $batch = Cache::get($cacheKey);
 
-        if ($batch === null) {
+        if (! is_array($batch)) {
             return null;
         }
 
-        if ($batch->payload_hash !== $payloadHash || $batch->entity !== $entity) {
+        if (($batch['payload_hash'] ?? null) !== $payloadHash || ($batch['entity'] ?? null) !== $entity) {
             throw new ConflictHttpException('batch_id sudah dipakai untuk data yang berbeda. Gunakan batch_id baru.');
         }
 
         return [
-            'batch_id' => $batch->batch_id,
-            'entity' => $batch->entity,
-            'received' => $batch->received,
+            'batch_id' => $batchId,
+            'entity' => $entity,
+            'received' => (int) ($batch['received'] ?? 0),
             'changed' => 0,
             'deleted' => 0,
             'replayed' => true,
@@ -124,17 +113,12 @@ final class UpsertMasterData
     }
 
     /**
-     * @param  class-string<ErpMirrorModel>  $class
+     * @param  class-string<Model>  $class
+     * @param  list<string>  $columns
      * @param  list<array<string, mixed>>  $items
      */
-    private function upsertRows(string $class, array $items, CatalogScope $scope): int
+    private function upsertRows(string $class, array $columns, array $items): int
     {
-        $model = new $class;
-        $primaryKey = $model->getKeyName();
-        $columns = $class::syncColumns();
-        $defaults = $class::syncDefaults();
-        $updateColumns = [...array_values(array_diff($columns, [$primaryKey])), 'row_hash', 'synced_at'];
-        $now = now();
         $changed = 0;
 
         foreach (array_chunk($items, self::CHUNK) as $chunk) {
@@ -144,37 +128,25 @@ final class UpsertMasterData
                 $row = [];
 
                 foreach ($columns as $column) {
-                    $row[$column] = $item[$column] ?? $defaults[$column] ?? null;
+                    $row[$column] = $item[$column] ?? null;
                 }
 
-                $row['row_hash'] = sha1((string) json_encode(array_values($row)));
-                $rows[(string) $row[$primaryKey]] = $row;
+                $rows[(int) $row['ID']] = $row;
             }
 
-            /** @var Collection<string, ErpMirrorModel> $existing */
-            $existing = $class::query()->whereKey(array_keys($rows))->get()->keyBy(fn (ErpMirrorModel $row): string => (string) $row->getKey());
-
+            $existing = $class::query()->whereKey(array_keys($rows))->get()->keyBy(fn (Model $model): int => (int) $model->getKey());
             $toWrite = [];
 
-            foreach ($rows as $key => $row) {
-                $old = $existing->get($key);
+            foreach ($rows as $id => $row) {
+                $current = $existing->get($id);
 
-                if ($old !== null && $old->getAttribute('row_hash') === $row['row_hash']) {
-                    continue;
-                }
-
-                $row['synced_at'] = $now;
-                $toWrite[] = $row;
-
-                $this->trackScope($class, $row, $scope);
-
-                if ($old !== null) {
-                    $this->trackScope($class, $old->getAttributes(), $scope);
+                if ($current === null || ! $this->same($current, $row)) {
+                    $toWrite[] = $row;
                 }
             }
 
             if ($toWrite !== []) {
-                $class::query()->upsert($toWrite, [$primaryKey], $updateColumns);
+                $class::query()->upsert($toWrite, ['ID'], array_values(array_diff($columns, ['ID'])));
                 $changed += count($toWrite);
             }
         }
@@ -183,39 +155,22 @@ final class UpsertMasterData
     }
 
     /**
-     * @param  class-string<ErpMirrorModel>  $class
-     * @param  list<int>  $ids
-     */
-    private function deleteRows(string $class, array $ids, CatalogScope $scope): int
-    {
-        if ($ids === []) {
-            return 0;
-        }
-
-        $rows = $class::query()->whereKey($ids)->get();
-
-        foreach ($rows as $row) {
-            $this->trackScope($class, $row->getAttributes(), $scope);
-        }
-
-        return (int) $class::query()->whereKey($ids)->delete();
-    }
-
-    /**
-     * @param  class-string<ErpMirrorModel>  $class
      * @param  array<string, mixed>  $row
      */
-    private function trackScope(string $class, array $row, CatalogScope $scope): void
+    private function same(Model $current, array $row): bool
     {
-        match ($class) {
-            Product::class, MasterTray3dp::class => $scope->addKey(
-                (int) $row['Model'],
-                (int) $row['SerialNo'],
-                (int) ($row['VarSize'] ?? 0),
-            ),
-            ProductCategory::class => $scope->addModel((int) $row['ProductID']),
-            DesignSize::class => $scope->addSize((int) $row['ID']),
-            default => null,
-        };
+        foreach ($row as $column => $value) {
+            $existing = $current->getAttribute($column);
+
+            if ($existing instanceof DateTimeInterface) {
+                $existing = $existing->format('Y-m-d');
+            }
+
+            if (($existing === null) !== ($value === null) || (string) $existing !== (string) $value) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

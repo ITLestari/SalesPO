@@ -5,8 +5,8 @@
 | Integrasi ERP (konektor di sisi ERP, koneksi HTTPS keluar)
 |--------------------------------------------------------------------------
 |
-| ERP tidak terekspos ke internet, sehingga konektor di sisi ERP yang memanggil
-| API SalesPO: mengirim master data (push) dan mengambil order posting (pull).
+| SalesPO tidak terhubung ke database ERP. Konektor di sisi ERP yang memanggil API
+| SalesPO: mengirim master customer/product & foto (push) dan mengambil PO (pull).
 | Setiap request ditandatangani HMAC-SHA256 (lihat docs/05-integration.md).
 |
 | Dua kunci dapat aktif bersamaan untuk rotasi tanpa downtime.
@@ -40,16 +40,10 @@ return [
         explode(',', (string) env('INTEGRATION_ALLOWED_IPS', '')),
     ))),
 
-    // Jumlah maksimum event outbox per pull.
-    'outbox_batch_limit' => (int) env('INTEGRATION_OUTBOX_BATCH_LIMIT', 50),
+    // Jumlah maksimum PO per pull (GET /orders).
+    'orders_pull_limit' => (int) env('INTEGRATION_ORDERS_PULL_LIMIT', 200),
 
-    // Event yang sudah diambil tetapi belum di-ack dikirim ulang setelah N detik (at-least-once).
-    'redelivery_seconds' => (int) env('INTEGRATION_REDELIVERY_SECONDS', 300),
-
-    // Event outbox yang sudah di-ack dipangkas setelah N hari.
-    'outbox_retention_days' => (int) env('INTEGRATION_OUTBOX_RETENTION_DAYS', 180),
-
-    // Catatan idempotensi batch master data dipangkas setelah N hari.
+    // Catatan idempotensi batch master data (di cache, tanpa tabel) disimpan N hari.
     'batch_retention_days' => (int) env('INTEGRATION_BATCH_RETENTION_DAYS', 90),
 
     // Jumlah maksimum baris per batch master data.

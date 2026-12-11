@@ -1,100 +1,112 @@
 <script setup lang="ts">
 import { Head, Link, router } from '@inertiajs/vue3';
-import { CircleAlert, RotateCcw } from '@lucide/vue';
-import { ref } from 'vue';
+import { CircleAlert, RotateCcw, Save } from '@lucide/vue';
+import { computed, ref } from 'vue';
 import { toast } from 'vue-sonner';
-import OrderForm from '@/components/orders/OrderForm.vue';
-import type { OrderHeaderForm } from '@/components/orders/OrderForm.vue';
-import StatusBadge from '@/components/orders/StatusBadge.vue';
+import InputError from '@/components/InputError.vue';
+import ProductCard from '@/components/orders/ProductCard.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Spinner } from '@/components/ui/spinner';
 import { ApiError, api } from '@/lib/api';
-import {
-    emptyErrors,
-    fromPayloadLines,
-    gridRows,
-    hasMappedErrors,
-    mapServerErrors,
-    toPayloadLines,
-} from '@/lib/orderForm';
-import type { MappedErrors } from '@/lib/orderForm';
+import { formatDateTime, formatNumber } from '@/lib/format';
+import { parseQty } from '@/lib/orderForm';
 import { syncState } from '@/lib/sync';
 import { edit, index, show, update } from '@/routes/orders';
 import type {
-    CatalogProduct,
+    Carat,
+    CaratQuantities,
     OrderDetail,
-    OrderLine,
+    OrderSettings,
     OrderSummary,
-    ReferenceData,
 } from '@/types';
 
 /**
- * Ubah PO (status Aktif) — hanya online karena memakai kunci optimistik (versi).
+ * Ubah PO: hanya qty per kadar (produk, salesman, customer, dan tanggal order tetap).
+ * Hanya online karena memakai kunci optimistik (versi = hash isi PO).
  */
 const props = defineProps<{
     order: OrderDetail;
     form: {
-        version: number;
-        trans_date: string;
-        require_date: string;
-        is_urgent: boolean;
-        note: string;
-        lines: OrderLine[];
+        version: string;
+        qty: CaratQuantities;
     };
-    product: CatalogProduct;
-    reference: ReferenceData;
+    carats: Carat[];
+    settings: OrderSettings;
 }>();
 
 defineOptions({
     layout: (page: { order: OrderDetail }) => ({
         breadcrumbs: [
             { title: 'Purchase Order', href: index() },
-            { title: page.order.number, href: show(page.order.ulid) },
-            { title: 'Ubah', href: edit(page.order.ulid) },
+            { title: `PO ${page.order.number}`, href: show(page.order.id) },
+            { title: 'Ubah', href: edit(page.order.id) },
         ],
     }),
 });
 
-const header = ref<OrderHeaderForm>({
-    salesman_id: props.order.salesman_id,
-    trans_date: props.form.trans_date,
-    require_date: props.form.require_date,
-    is_urgent: props.form.is_urgent,
-    note: props.form.note ?? '',
-});
-const lines = ref(fromPayloadLines(props.form.lines));
-const errors = ref<MappedErrors>(emptyErrors());
+const qty = ref<Record<string, number | null>>(
+    Object.fromEntries(
+        props.carats.map((carat) => {
+            const value = props.form.qty[String(carat.id)] ?? 0;
+
+            return [String(carat.id), value > 0 ? value : null];
+        }),
+    ),
+);
+const errors = ref<Record<string, string>>({});
 const submitting = ref(false);
 const conflict = ref<string | null>(null);
 
+const total = computed(() =>
+    Object.values(qty.value).reduce<number>(
+        (sum, value) => sum + (value ?? 0),
+        0,
+    ),
+);
+
+const generalErrors = computed(() =>
+    Object.entries(errors.value)
+        .filter(([key]) => !/^qty\.\d+$/.test(key))
+        .map(([, message]) => message),
+);
+
+function setQty(caratId: number, raw: string): void {
+    qty.value = {
+        ...qty.value,
+        [String(caratId)]: parseQty(raw, props.settings.max_qty_per_cell),
+    };
+}
+
 async function submit(): Promise<void> {
-    submitting.value = true;
-    errors.value = emptyErrors();
+    errors.value = {};
     conflict.value = null;
 
-    const payloadLines = toPayloadLines(
-        lines.value,
-        gridRows(
-            props.reference.customers,
-            props.order.salesman_id,
-            props.reference.settings.stock_code,
-        ),
-        { onlyWithQty: true },
-    );
+    if (total.value === 0) {
+        errors.value = {
+            qty: 'Isi minimal satu jumlah order (qty lebih dari 0). Untuk membatalkan PO, hapus PO dari halaman detail.',
+        };
+
+        return;
+    }
+
+    submitting.value = true;
 
     try {
         const response = await api<{
-            data: OrderSummary & { url: string; version: number };
-        }>(update.url(props.order.ulid), {
+            data: OrderSummary & { url: string; version: string };
+        }>(update.url(props.order.id), {
             method: 'PUT',
             body: {
                 version: props.form.version,
-                trans_date: header.value.trans_date,
-                require_date: header.value.require_date,
-                is_urgent: header.value.is_urgent,
-                note: header.value.note.trim(),
-                lines: payloadLines,
+                qty: Object.fromEntries(
+                    props.carats.map((carat) => [
+                        String(carat.id),
+                        qty.value[String(carat.id)] ?? 0,
+                    ]),
+                ),
             },
             timeout: 30_000,
         });
@@ -115,13 +127,10 @@ async function submit(): Promise<void> {
         }
 
         if (error.status === 422) {
-            const mapped = mapServerErrors(error.errors, payloadLines);
-
-            if (!hasMappedErrors(mapped)) {
-                mapped.general.push(error.message);
-            }
-
-            errors.value = mapped;
+            errors.value =
+                Object.keys(error.errors).length > 0
+                    ? error.errors
+                    : { qty: error.message };
 
             return;
         }
@@ -133,29 +142,21 @@ async function submit(): Promise<void> {
 }
 
 function reload(): void {
-    router.visit(edit(props.order.ulid), { preserveScroll: false });
+    router.visit(edit(props.order.id), { preserveScroll: false });
 }
 </script>
 
 <template>
-    <Head :title="`Ubah ${order.number}`" />
+    <Head :title="`Ubah PO ${order.number}`" />
 
-    <div class="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 md:p-6">
+    <div class="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 md:p-6">
         <PageHeader
-            :title="`Ubah ${order.number}`"
-            description="Perubahan hanya bisa disimpan saat online selama PO masih berstatus Aktif."
+            :title="`Ubah PO ${order.number}`"
+            description="Hanya jumlah order per kadar yang bisa diubah. Perubahan disimpan saat online."
         >
-            <template #meta>
-                <div class="flex flex-wrap items-center gap-2 pt-1">
-                    <StatusBadge :status="order.status" />
-                    <span class="text-xs text-muted-foreground"
-                        >Versi {{ form.version }}</span
-                    >
-                </div>
-            </template>
             <template #actions>
                 <Button variant="outline" size="sm" as-child>
-                    <Link :href="show(order.ulid)">Batal</Link>
+                    <Link :href="show(order.id)">Batal</Link>
                 </Button>
             </template>
         </PageHeader>
@@ -181,21 +182,105 @@ function reload(): void {
             </AlertDescription>
         </Alert>
 
-        <OrderForm
-            v-model:form="header"
-            v-model:lines="lines"
-            mode="edit"
-            :product="product"
-            :salesmen="reference.salesmen"
-            :can-choose-salesman="false"
-            :customers="reference.customers"
-            :carats="reference.carats"
-            :sepuh="reference.sepuh"
-            :settings="reference.settings"
-            :errors="errors"
-            :submitting="submitting"
-            :order-number="order.number"
-            @submit="submit"
-        />
+        <Alert v-if="generalErrors.length > 0" variant="destructive">
+            <CircleAlert />
+            <AlertTitle>Perubahan belum bisa disimpan</AlertTitle>
+            <AlertDescription>
+                <ul class="list-inside list-disc space-y-0.5">
+                    <li v-for="message in generalErrors" :key="message">
+                        {{ message }}
+                    </li>
+                </ul>
+            </AlertDescription>
+        </Alert>
+
+        <Card>
+            <CardContent class="flex flex-col gap-4">
+                <ProductCard
+                    compact
+                    :label="order.product.label"
+                    :product-id="order.product.id"
+                    :photo-url="order.product.photo_url"
+                    :platform="order.product.platform"
+                />
+                <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+                    <dt class="text-muted-foreground">ADMIN</dt>
+                    <dd class="font-medium">{{ order.salesman_code }}</dd>
+                    <dt class="text-muted-foreground">Customer</dt>
+                    <dd class="font-medium">{{ order.customer_label }}</dd>
+                    <dt class="text-muted-foreground">Tanggal order</dt>
+                    <dd>{{ formatDateTime(order.created_at) }}</dd>
+                    <dt class="text-muted-foreground">Dibuat oleh</dt>
+                    <dd>{{ order.created_by }}</dd>
+                </dl>
+            </CardContent>
+        </Card>
+
+        <form class="space-y-4" novalidate @submit.prevent="submit">
+            <fieldset class="space-y-3">
+                <legend class="font-semibold">Jumlah order</legend>
+                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <label
+                        v-for="carat in carats"
+                        :key="carat.id"
+                        class="flex flex-col gap-1"
+                    >
+                        <span
+                            class="flex items-center gap-1.5 text-sm font-semibold"
+                        >
+                            <span
+                                class="inline-block size-2.5 rounded-full"
+                                :style="{ backgroundColor: carat.color }"
+                                aria-hidden="true"
+                            />
+                            {{ carat.code }}
+                        </span>
+                        <input
+                            :value="qty[String(carat.id)] ?? ''"
+                            type="text"
+                            inputmode="numeric"
+                            pattern="[0-9]*"
+                            autocomplete="off"
+                            :maxlength="
+                                String(settings.max_qty_per_cell).length
+                            "
+                            placeholder="0"
+                            :aria-label="`Jumlah ${carat.code}`"
+                            :aria-invalid="
+                                errors[`qty.${carat.id}`] ? 'true' : undefined
+                            "
+                            class="h-11 w-full rounded-md border border-input bg-transparent px-2 text-center text-base tabular-nums shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive dark:bg-input/30"
+                            @input="
+                                setQty(
+                                    carat.id,
+                                    ($event.target as HTMLInputElement).value,
+                                )
+                            "
+                            @focus="
+                                ($event.target as HTMLInputElement).select()
+                            "
+                        />
+                        <InputError :message="errors[`qty.${carat.id}`]" />
+                    </label>
+                </div>
+            </fieldset>
+
+            <div
+                class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3"
+            >
+                <p class="text-sm">
+                    <span class="text-muted-foreground">Total</span>
+                    <span class="ml-1 text-lg font-semibold tabular-nums">{{
+                        formatNumber(total)
+                    }}</span>
+                    <span class="ml-1 text-muted-foreground">pcs</span>
+                </p>
+                <Button type="submit" :disabled="submitting">
+                    <Spinner v-if="submitting" />
+                    <Save v-else />
+                    Simpan perubahan
+                </Button>
+            </div>
+        </form>
     </div>
 </template>

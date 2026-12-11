@@ -2,46 +2,34 @@
 
 namespace App\Support;
 
-use App\Models\PurchaseOrder;
-use App\Models\PurchaseOrderItem;
+use App\Models\ProductOrder;
 
 /**
- * Mengubah baris PO (customer × kadar) menjadi baris grid seperti formulir kertas:
- * satu baris per customer, kolom per kadar, + Warna Sepuh & Keterangan.
+ * Baris grid seperti formulir kertas (ADMIN → CUSTOMER × kadar).
  *
- * @phpstan-type GridRow array{customer_id: int, customer_code: string, purpose: string, sepuh_id: int|null, sepuh_label: string|null, note: string|null, qty: array<int, int>, total: int}
+ * Satu productorder = satu baris customer. Rekap menggabungkan banyak PO untuk satu produk:
+ * dikelompokkan per salesman lalu customer, qty dijumlahkan.
+ *
+ * @phpstan-type GridRow array{customer_id: int, customer_label: string, qty: array<int, int>, total: int, orders: list<int>}
+ * @phpstan-type GridGroup array{salesman_id: int, salesman_code: string, rows: list<GridRow>, total: int}
  */
 final class OrderGrid
 {
     /**
-     * @param  iterable<PurchaseOrderItem>  $items
-     * @return list<GridRow>
+     * @return GridRow
      */
-    public static function rows(iterable $items): array
+    public static function row(ProductOrder $order): array
     {
-        $rows = [];
+        $item = $order->item;
+        $quantities = $item !== null ? $item->quantities() : array_fill_keys(OrderCarats::ids(), 0);
 
-        foreach ($items as $item) {
-            $key = $item->customer_id;
-
-            if (! isset($rows[$key])) {
-                $rows[$key] = [
-                    'customer_id' => $item->customer_id,
-                    'customer_code' => $item->customer_code,
-                    'purpose' => $item->purpose->value,
-                    'sepuh_id' => $item->sepuh_id,
-                    'sepuh_label' => $item->sepuh_label,
-                    'note' => $item->note,
-                    'qty' => [],
-                    'total' => 0,
-                ];
-            }
-
-            $rows[$key]['qty'][$item->carat_id] = ($rows[$key]['qty'][$item->carat_id] ?? 0) + $item->qty;
-            $rows[$key]['total'] += $item->qty;
-        }
-
-        return array_values($rows);
+        return [
+            'customer_id' => $item !== null ? $item->Customer : 0,
+            'customer_label' => $item !== null ? $item->customerLabel() : '-',
+            'qty' => $quantities,
+            'total' => array_sum($quantities),
+            'orders' => [$order->ID],
+        ];
     }
 
     /**
@@ -50,11 +38,11 @@ final class OrderGrid
      */
     public static function totals(array $rows): array
     {
-        $totals = [];
+        $totals = array_fill_keys(OrderCarats::ids(), 0);
 
         foreach ($rows as $row) {
-            foreach ($row['qty'] as $caratId => $qty) {
-                $totals[$caratId] = ($totals[$caratId] ?? 0) + $qty;
+            foreach ($row['qty'] as $carat => $qty) {
+                $totals[$carat] = ($totals[$carat] ?? 0) + $qty;
             }
         }
 
@@ -62,47 +50,45 @@ final class OrderGrid
     }
 
     /**
-     * Rekap lintas PO untuk satu kartu produk: dikelompokkan per salesman (ADMIN) lalu customer,
-     * jumlah dijumlahkan; warna sepuh & keterangan yang berbeda digabung.
-     *
-     * @param  iterable<PurchaseOrder>  $orders  (relasi items sudah dimuat)
-     * @return list<array{salesman_id: int, salesman_code: string, orders: list<string>, rows: list<GridRow>, total: int}>
+     * @param  iterable<ProductOrder>  $orders  relasi item.customerRecord & item.salesmanUser sudah dimuat
+     * @return list<GridGroup>
      */
     public static function recap(iterable $orders): array
     {
+        /** @var array<int, array{salesman_id: int, salesman_code: string, rows: array<int, GridRow>, total: int}> $groups */
         $groups = [];
 
         foreach ($orders as $order) {
-            $salesmanId = $order->salesman_id;
+            $item = $order->item;
 
+            if ($item === null) {
+                continue;
+            }
+
+            $salesmanId = $item->Salesman;
             $groups[$salesmanId] ??= [
                 'salesman_id' => $salesmanId,
-                'salesman_code' => $order->salesman_code,
-                'orders' => [],
+                'salesman_code' => $item->salesmanLabel(),
                 'rows' => [],
                 'total' => 0,
             ];
 
-            $groups[$salesmanId]['orders'][] = $order->number;
+            $row = self::row($order);
+            $existing = $groups[$salesmanId]['rows'][$row['customer_id']] ?? null;
 
-            foreach (self::rows($order->items) as $row) {
-                $existing = $groups[$salesmanId]['rows'][$row['customer_id']] ?? null;
-
-                if ($existing === null) {
-                    $groups[$salesmanId]['rows'][$row['customer_id']] = $row;
-                } else {
-                    foreach ($row['qty'] as $caratId => $qty) {
-                        $existing['qty'][$caratId] = ($existing['qty'][$caratId] ?? 0) + $qty;
-                    }
-
-                    $existing['total'] += $row['total'];
-                    $existing['sepuh_label'] = self::mergeText($existing['sepuh_label'], $row['sepuh_label']);
-                    $existing['note'] = self::mergeText($existing['note'], $row['note']);
-                    $groups[$salesmanId]['rows'][$row['customer_id']] = $existing;
+            if ($existing === null) {
+                $groups[$salesmanId]['rows'][$row['customer_id']] = $row;
+            } else {
+                foreach ($row['qty'] as $carat => $qty) {
+                    $existing['qty'][$carat] = ($existing['qty'][$carat] ?? 0) + $qty;
                 }
 
-                $groups[$salesmanId]['total'] += $row['total'];
+                $existing['total'] += $row['total'];
+                $existing['orders'] = [...$existing['orders'], ...$row['orders']];
+                $groups[$salesmanId]['rows'][$row['customer_id']] = $existing;
             }
+
+            $groups[$salesmanId]['total'] += $row['total'];
         }
 
         $result = [];
@@ -110,28 +96,14 @@ final class OrderGrid
         foreach ($groups as $group) {
             $rows = array_values($group['rows']);
 
-            // Customer dulu (urut kode), baris STOK di akhir — seperti formulir kertas.
-            usort($rows, fn (array $a, array $b): int => [$a['customer_id'] === 0, $a['customer_code']] <=> [$b['customer_id'] === 0, $b['customer_code']]);
+            // Customer urut nama, baris STOK (Customer = 0) di akhir — seperti formulir kertas.
+            usort($rows, fn (array $a, array $b): int => [$a['customer_id'] === 0, $a['customer_label']] <=> [$b['customer_id'] === 0, $b['customer_label']]);
 
-            $group['rows'] = $rows;
-            $result[] = $group;
+            $result[] = [...$group, 'rows' => $rows];
         }
 
         usort($result, fn (array $a, array $b): int => strcmp($a['salesman_code'], $b['salesman_code']));
 
         return $result;
-    }
-
-    private static function mergeText(?string $current, ?string $next): ?string
-    {
-        if ($next === null || $next === '' || $current === $next) {
-            return $current;
-        }
-
-        if ($current === null || $current === '') {
-            return $next;
-        }
-
-        return str_contains($current, $next) ? $current : $current.'; '.$next;
     }
 }

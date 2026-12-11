@@ -21,33 +21,33 @@ import { drafts } from '@/routes/orders';
 
 let currentUser: string | null = null;
 
-function userUlid(props: Record<string, unknown>): string | null {
-    const auth = props.auth as { user?: { ulid?: string } | null } | undefined;
+function userKey(props: Record<string, unknown>): string | null {
+    const auth = props.auth as { user?: { id?: string } | null } | undefined;
 
-    return auth?.user?.ulid ?? null;
+    return auth?.user?.id ?? null;
 }
 
 export function initializeSession(): void {
     router.on('navigate', (event) => {
         const page = event.detail.page;
-        const ulid = userUlid(page.props);
+        const userId = userKey(page.props);
 
         // Halaman login tanpa sesi = sesi sebelumnya berakhir tanpa tombol keluar (timeout,
         // akun dinonaktifkan, keluar di tab lain): bersihkan sisa datanya (ASVS V14.3.1).
-        if (ulid === null && page.component === 'auth/Login') {
+        if (userId === null && page.component === 'auth/Login') {
             void purgeEndedSession();
         }
 
-        if (ulid === currentUser) {
+        if (userId === currentUser) {
             return;
         }
 
-        currentUser = ulid;
+        currentUser = userId;
 
-        if (ulid !== null) {
-            void ensureCacheOwner(ulid).then(() => warmOfflinePages());
+        if (userId !== null) {
+            void ensureCacheOwner(userId).then(() => warmOfflinePages());
             void requestPersistentStorage();
-            startSync(ulid);
+            startSync(userId);
         } else {
             stopSync();
         }

@@ -3,11 +3,11 @@
 namespace App\Enums;
 
 /**
- * Peran pengguna SalesPO.
+ * Peran pengguna SalesPO, diturunkan dari permission.Type (config salespo.roles).
  *
  * - Sales : mengisi jumlah order untuk customer miliknya sendiri.
- * - MPC   : menyetujui (posting) PO dan menurunkannya menjadi Form Order ERP.
- * - Admin : mengelola akun, memantau sinkronisasi; punya semua hak MPC.
+ * - MPC   : melihat, merekap, dan mencetak semua PO, lalu memprosesnya di ERP.
+ * - Admin : semua hak MPC + mengelola akun.
  */
 enum UserRole: string
 {
@@ -25,14 +25,6 @@ enum UserRole: string
     }
 
     /**
-     * Peran approver & admin wajib 2FA (kriteria keamanan proyek).
-     */
-    public function requiresTwoFactor(): bool
-    {
-        return $this !== self::Sales;
-    }
-
-    /**
      * Dapat melihat & mengelola PO seluruh sales.
      */
     public function canManageAllOrders(): bool
@@ -41,13 +33,28 @@ enum UserRole: string
     }
 
     /**
-     * @return list<array{value: string, label: string}>
+     * Kode permission.Type untuk peran ini.
      */
-    public static function options(): array
+    public function permissionType(): string
     {
-        return array_map(
-            fn (self $role) => ['value' => $role->value, 'label' => $role->label()],
-            self::cases(),
-        );
+        return (string) config('salespo.roles.'.$this->value);
+    }
+
+    /**
+     * Peran untuk kode permission.Type; null bila kode tidak memberi akses ke SalesPO.
+     */
+    public static function fromPermissionType(?string $type): ?self
+    {
+        if ($type === null || trim($type) === '') {
+            return null;
+        }
+
+        foreach (self::cases() as $role) {
+            if (strcasecmp(trim($type), $role->permissionType()) === 0) {
+                return $role;
+            }
+        }
+
+        return null;
     }
 }
