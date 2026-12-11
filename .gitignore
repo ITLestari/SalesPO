@@ -32,7 +32,7 @@
 # --- Database lokal (SQLite dev) ---
 /database/*.sqlite
 /database/*.sqlite-journal
-/database/seeders
+#/database/seeders
 
 # --- Cache & hasil test ---
 /.phpunit.cache
