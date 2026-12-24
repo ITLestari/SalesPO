@@ -166,20 +166,37 @@ test('cookie sesi bersifat HttpOnly & SameSite', function () {
         ->and($cookie->getSameSite())->toBe('lax');
 });
 
-test('cookie sesi production: Secure, HttpOnly, prefix __Host- (ASVS V3.3.1/V3.3.3)', function () {
-    // Evaluasi ulang config/session.php seolah APP_ENV=production ($_SERVER dibaca lebih dulu oleh env()).
-    $previous = $_SERVER['APP_ENV'] ?? null;
-    $_SERVER['APP_ENV'] = 'production';
+/**
+ * Evaluasi ulang config/session.php dengan variabel lingkungan tertentu ($_SERVER dibaca lebih
+ * dulu oleh env()), lalu kembalikan nilai sebelumnya.
+ *
+ * @param  array<string, string>  $env
+ * @return array<string, mixed>
+ */
+function sessionConfigFor(array $env): array
+{
+    $previous = [];
+
+    foreach ($env as $key => $value) {
+        $previous[$key] = $_SERVER[$key] ?? null;
+        $_SERVER[$key] = $value;
+    }
 
     try {
-        $config = require config_path('session.php');
+        return require config_path('session.php');
     } finally {
-        if ($previous === null) {
-            unset($_SERVER['APP_ENV']);
-        } else {
-            $_SERVER['APP_ENV'] = $previous;
+        foreach ($previous as $key => $value) {
+            if ($value === null) {
+                unset($_SERVER[$key]);
+            } else {
+                $_SERVER[$key] = $value;
+            }
         }
     }
+}
+
+test('cookie sesi production: Secure, HttpOnly, prefix __Host- (ASVS V3.3.1/V3.3.3)', function () {
+    $config = sessionConfigFor(['APP_ENV' => 'production']);
 
     expect($config['secure'])->toBeTrue()
         ->and($config['http_only'])->toBeTrue()
@@ -187,6 +204,23 @@ test('cookie sesi production: Secure, HttpOnly, prefix __Host- (ASVS V3.3.1/V3.3
         ->and($config['path'])->toBe('/')
         ->and($config['domain'])->toBeNull();
 });
+
+test('production lewat HTTP sementara: SESSION_SECURE_COOKIE=false mematikan Secure dan prefix __Host-, HttpOnly tetap', function () {
+    $config = sessionConfigFor(['APP_ENV' => 'production', 'SESSION_SECURE_COOKIE' => 'false']);
+
+    expect($config['secure'])->toBeFalse()
+        ->and($config['cookie'])->not->toStartWith('__Host-')
+        ->and($config['http_only'])->toBeTrue()
+        ->and($config['path'])->toBe('/')
+        ->and($config['domain'])->toBeNull();
+});
+
+test('production: nilai SESSION_SECURE_COOKIE selain false tetap Secure', function (string $value) {
+    $config = sessionConfigFor(['APP_ENV' => 'production', 'SESSION_SECURE_COOKIE' => $value]);
+
+    expect($config['secure'])->toBeTrue()
+        ->and($config['cookie'])->toStartWith('__Host-');
+})->with(['true' => 'true', 'nol' => '0', 'kosong' => '', 'null' => 'null']);
 
 test('respons dinamis tidak disimpan cache browser (ASVS V14.3.2)', function () {
     $responses = [

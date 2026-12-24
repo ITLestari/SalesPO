@@ -4,7 +4,12 @@ use Illuminate\Support\Str;
 
 // Production: atribut cookie sesi dipaksa aman (ASVS 5.0 V3.3.1, V3.3.3, V3.3.4) — Secure,
 // HttpOnly, dan prefix __Host- (karena itu Path=/ dan tanpa Domain). Wajib HTTPS.
+//
+// Pengecualian SEMENTARA (mis. sertifikat TLS belum siap): SESSION_SECURE_COOKIE=false di
+// production mengizinkan HTTP biasa → cookie tanpa Secure dan tanpa prefix __Host- (browser
+// menolak cookie __Host- tanpa Secure). Hanya nilai `false` yang mematikan; nilai lain tetap Secure.
 $production = env('APP_ENV', 'production') === 'production';
+$secure = $production ? env('SESSION_SECURE_COOKIE', true) !== false : env('SESSION_SECURE_COOKIE');
 $cookie = (string) env('SESSION_COOKIE', Str::slug((string) env('APP_NAME', 'laravel')).'-session');
 
 return [
@@ -134,7 +139,7 @@ return [
     |
     */
 
-    'cookie' => $production ? Str::start($cookie, '__Host-') : $cookie,
+    'cookie' => $production && $secure ? Str::start($cookie, '__Host-') : $cookie,
 
     /*
     |--------------------------------------------------------------------------
@@ -173,7 +178,7 @@ return [
     |
     */
 
-    'secure' => $production ? true : env('SESSION_SECURE_COOKIE'),
+    'secure' => $secure,
 
     /*
     |--------------------------------------------------------------------------
